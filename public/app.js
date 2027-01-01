@@ -373,6 +373,9 @@ function goals(){
 }
 
 function settings(){
+ const estimateInfo=plan?.railwayHost?'Your personal Railway server sends each meal you submit to OpenAI.':
+   plan?.macHost?'Estimates go through your private Railway service to your Mac, then to OpenAI.':
+   'Estimate sends your meal description and photo to OpenAI using your connected ChatGPT plan.'
  sheet('Settings',`<div class="options">
  <button data-do="goals">${I('target')}Daily goals</button>
  <button data-do="ai">${I('sparkles')}ChatGPT plan</button>
@@ -382,7 +385,7 @@ function settings(){
  <button data-do="about">${I('info')}Nutrition sources</button>
  </div>
  <div class="note">Your log and goals stay in this browser or installed app. Export a backup before switching to the Home Screen app or clearing website data.</div>
- <p class="small">${plan?.macHost?'Estimates go through your private Railway service to your Mac, then to OpenAI.':'Estimate sends your meal description and photo to OpenAI using your connected ChatGPT plan.'} Only foods you confirm go into your diary.</p>`)
+ <p class="small">${estimateInfo} Only foods you confirm go into your diary.</p>`)
 }
 function sendJSON(path,data,signal){
  return fetch(path,{method:'POST',cache:'no-store',signal,redirect:'error',
@@ -417,8 +420,8 @@ async function refreshPlan(){
      if(config?.provider!=='plan'||typeof config.connected!=='boolean')throw Error()
      if(disconnecting)return
      plan={connected:config.connected,expiresAt:config.expiresAt,check:validCode(config.check),
-       privateHost:config.host==='private'||config.host==='mac',macHost:config.host==='mac',
-       renewable:config.renewable===true}
+       privateHost:['private','mac','railway'].includes(config.host),macHost:config.host==='mac',
+       railwayHost:config.host==='railway',renewable:config.renewable===true,renewedAt:config.renewedAt}
      if(plan.connected)disconnectMessage=''
    }catch{if(disconnecting)return;plan=null}
    finally{clearTimeout(timeout)}
@@ -467,6 +470,11 @@ async function showCheck(box,check){
  }
 }
 function setupSteps(privateHost){
+ if(plan?.railwayHost)return `<ol class="connectSteps macSteps">
+ <li><strong>Open Zest Link.app on your Mac</strong><span>Enter your private Zest code and confirm this server address.</span><span class="pairOrigin">${esc(location.origin)}</span></li>
+ <li><strong>Sign in with ChatGPT</strong><span>Choose your Pro account and approve <b>Use your ChatGPT plan</b>.</span></li>
+ <li><strong>Allow automatic renewal</strong><span>Approve access for your personal Railway server, then check the connection below. Your Mac can be off after setup.</span></li>
+ </ol>`
  if(plan?.macHost)return `<ol class="connectSteps macSteps">
  <li><strong>Open Zest Connect on your Mac</strong><span>In Zest Connect.app, use the same login code as this diary and check the website address.</span><span class="pairOrigin">${esc(location.origin)}</span></li>
  <li><strong>Connect ChatGPT</strong><span>Choose your Pro account, check your allowance and approve <b>Use your ChatGPT plan</b> if offered.</span></li>
@@ -485,6 +493,14 @@ function setupSteps(privateHost){
  <li>Return here and check the connection. You can then estimate meals for up to an hour.</li>
  </ol>`
 }
+function railwayInfo(ready){
+ const stamp=plan.renewedAt
+ const renewed=ready&&Number.isSafeInteger(stamp)&&stamp>=1e12&&stamp<=Date.now()+300000
+ const when=renewed?new Date(stamp).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''
+ return `${ready?`<div class="renewalInfo">Your server renews access when an estimate needs it. After about 30 days without a renewal, sign in again with Zest Link on your Mac.
+ ${renewed?`<small>${I('circle-check',15)}Last automatic renewal · ${esc(when)}</small>`:''}</div>`:''}
+ <p class="small">Estimate sends your text and photo to your personal Railway server, then to OpenAI. Your diary stays on this device. Estimates stop if your plan is unavailable.</p>`
+}
 function renderPlan(lookup=false){
  const bar=$('#planStatus')
  const box=$('#provider')
@@ -495,19 +511,22 @@ function renderPlan(lookup=false){
    <a class="primary wide unlockZest" href="/unlock">Unlock Zest</a>`
    return
  }
- const ready=plan?.connected,privateHost=plan?.privateHost,mac=plan?.macHost
- const label=ready?'Using ChatGPT plan':mac?'Open Zest Connect on your Mac':privateHost?'Connect ChatGPT on your Mac':plan?'Connect ChatGPT on your Cloud desktop':
+ const ready=plan?.connected,privateHost=plan?.privateHost,mac=plan?.macHost,railway=plan?.railwayHost
+ const label=ready?'Using ChatGPT plan':railway?'Link your ChatGPT plan':mac?'Open Zest Connect on your Mac':privateHost?'Connect ChatGPT on your Mac':plan?'Connect ChatGPT on your Cloud desktop':
    plan===null?'Check ChatGPT connection':'Checking ChatGPT…'
  if(bar)bar.innerHTML=`<button data-do="ai" ${locked?'disabled':''}>${I(ready?'circle-check':'info',16)}${label}${ready?'':I('chevron-right',15)}</button>${ready?manageUsage:''}`
  if(!box)return
  const until=ready&&!privateHost&&Number.isFinite(plan.expiresAt)?' until '+new Date(plan.expiresAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''
  const recent=privateHost?recentCode():''
  const setupCode=privateHost?(ready&&recent?'':plan.check):(ready&&lastCheck?lastCheck:plan?.check)
- const detail=mac?(ready?'Keep your Mac awake with Zest Connect running.':'Your ChatGPT sign-in stays on your Mac.'):privateHost?(ready&&plan.renewable?'Your private server renews access automatically.':'Estimates use only your ChatGPT plan.'):''
+ const detail=railway?(ready?'Your Mac can be off.':'Set up once on your Mac.') :
+   mac?(ready?'Keep your Mac awake with Zest Connect running.':'Your ChatGPT sign-in stays on your Mac.'):
+   privateHost?(ready&&plan.renewable?'Your private server renews access automatically.':'Estimates use only your ChatGPT plan.'):''
  box.innerHTML=`<div class="note planNote ${privateHost?'privateNote':''}"><div><strong>${label}${until}</strong>${detail?'<small>'+detail+'</small>':''}${testCode(setupCode)}</div>${privateHost?'<img src="./zest.svg" alt="">':''}</div>
  ${disconnectMessage?'<p class="small">'+esc(disconnectMessage)+'</p>':''}
  ${mac?'<p>Estimate sends the current meal through your private Railway service to your Mac, then to OpenAI. Your diary and goals stay on this device. Estimates stop if your plan is unavailable.</p>':''}
- ${ready&&!mac?'<p>Tap Estimate to send the current description and photo to OpenAI. Your diary and goals stay on this device. If your plan is unavailable, estimates stop.</p>':''}
+ ${railway?railwayInfo(ready):''}
+ ${ready&&!mac&&!railway?'<p>Tap Estimate to send the current description and photo to OpenAI. Your diary and goals stay on this device. If your plan is unavailable, estimates stop.</p>':''}
  ${ready?'<button data-do="close" class="primary wide">Back to Zest</button>':
  `${plan?setupSteps(privateHost):'<p>Zest needs a connection to your server for estimates. You can still log meals manually while offline.</p>'}
  <button data-do="refreshPlan" class="${privateHost?'primary':'secondary'} wide">${I('rotate-ccw',17)}Check connection</button>`}
@@ -539,7 +558,7 @@ async function disconnect(button){
    clearTimeout(expiryTimer)
    lastCheck='';trendCheck=''
    if(plan?.privateHost)try{localStorage.removeItem(recentKey)}catch{}
-   plan={connected:false,privateHost:plan?.privateHost,macHost:plan?.macHost}
+   plan={connected:false,privateHost:plan?.privateHost,macHost:plan?.macHost,railwayHost:plan?.railwayHost}
    renderPlan()
  }catch{
    disconnectMessage='Couldn’t confirm disconnection. Check your ChatGPT security settings.'

@@ -34,7 +34,7 @@ async function fixture(t,options={}){
     const r=await request(new URL(url).pathname,opts)
     return new Response(r.body||null,{status:r.status,headers:r.headers})
   }
-  return {request,get,post,login,code,cookie,fetcher}
+  return {request,get,post,login,code,cookie,fetcher,close:app.close}
 }
 test('private by default, no trust in upstream identity headers, exact origin and asset list',async t=>{
   await assert.rejects(()=>start({domain}))
@@ -174,4 +174,116 @@ test('direct test refuses replay, renewal secrets, expired access and an unverif
   assert.equal(await bad.check(code),false)
   await assert.rejects(bad.arm(code,access))
   service.close()
+})
+
+import {transportFor as linkFor} from '../../plan-check/mac/link-transport.mjs'
+import {mkdtempSync,readFileSync,rmSync,existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+function temporaryVault(t){
+  const dir=mkdtempSync(join(tmpdir(),'zest-owner-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  return {dir,secret:randomBytes(32).toString('hex')}
+}
+const newGrant=()=>({id:'app_test_client',subject:'test-subject',scopes:['resource.invoke','chatgpt.tokens.use.direct'],
+  access:'synthetic-credential',refresh:'mock-renew',expiresAt:Date.now()+111000,earliestRefreshAt:0})
+test('one Mac consent, Railway restart, phone estimate with rotated credentials, disconnect and no replay',async t=>{
+  const renewal=temporaryVault(t)
+  const sessionPath=join(renewal.dir,'session.json')
+  let rotations=0,estimates=0,revoked=0,checks=0
+  const remote=async(url,opts)=>{
+    assert.equal(opts.redirect,'error')
+    if(url.endsWith('/oauth/token')){
+      assert.equal(opts.body.get('grant_type'),'refresh_token')
+      assert.equal(opts.body.get('client_id'),'app_test_client')
+      assert.equal(opts.body.get('refresh_token'),'mock-renew')
+      rotations++
+      return Response.json({access_token:'access-two',refresh_token:'renew-two',token_type:'Bearer',expires_in:3600})
+    }
+    if(url.endsWith('/oauth/revoke')){
+      assert.equal(opts.body.get('token'),'renew-two')
+      revoked++
+      return new Response('')
+    }
+    assert.equal(opts.headers.Authorization,rotations?'Bearer access-two':'Bearer synthetic-credential')
+    if(url.endsWith('/models')){
+      checks++
+      return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'}]})
+    }
+    assert.equal(url,'https://api.openai.com/v1/responses')
+    assert.equal(JSON.parse(opts.body).store,false)
+    assert.match(opts.body,/pear/)
+    estimates++
+    const text=JSON.stringify({items:[{name:'Pear',grams:150,kcal:84,protein:1,carbs:22,fat:0,sat:0,fiber:5,soluble:null}]})
+    const event={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}}
+    return new Response('data: '+JSON.stringify(event)+'\n\n')
+  }
+  const opts={renewal,directHostID,fetcher:remote}
+  const f=await fixture(t,opts)
+  assert.equal(await verifyPair(origin,f.code,f.fetcher),false)
+  assert.equal((await f.post('/bridge/link/check',{})).status,403)
+  assert.equal((await f.get('/direct')).headers.location,'/')
+  assert.equal((await f.post('/api/estimate',{provider:'plan',text:'pear'})).status,403)
+  assert.deepEqual(JSON.parse((await f.request('/healthz')).body),{ok:true,renewal:true})
+  let sent
+  const mac=linkFor(origin,async (url,o)=>{
+    assert.doesNotMatch(o.body,/mock-renew|synthetic-credential|test-subject|chatgpt.tokens/)
+    const response=await f.fetcher(url,o)
+    if(url.endsWith('/install')){sent=[url,o];throw Error('lost acknowledgement')}
+    return response
+  })
+  await assert.rejects(()=>mac.check('A'.repeat(32)))
+  assert.equal((await mac.check(f.code)).linked,false)
+  assert.deepEqual(await mac.link(f.code,newGrant()),{linked:true})
+  assert.equal((await mac.check(f.code)).linked,true)
+  await assert.rejects(()=>mac.link(f.code,newGrant()))
+  assert.equal(checks,1)
+  assert.equal(estimates,0)
+  assert.equal(rotations,0)
+  assert.doesNotMatch(readFileSync(sessionPath,'utf8'),/test-subject|synthetic-credential|mock-renew/)
+  assert.equal((await f.fetcher(...sent)).status,409)
+  await f.close()
+  const phone=await fixture(t,opts)
+  const before=JSON.parse((await phone.get('/api/models')).body)
+  assert.equal(before.connected,true)
+  assert.equal(before.host,'railway')
+  assert.equal(before.renewedAt,null)
+  assert.equal(rotations,0)
+  const result=await phone.post('/api/estimate',{provider:'plan',text:'pear'})
+  assert.equal(result.status,200)
+  const {check,items}=JSON.parse(result.body)
+  assert.equal(items[0].food.name,'Pear')
+  const diag=await phone.get('/api/check/'+check)
+  assert.deepEqual(JSON.parse(diag.body).steps,['PLAN_REQUEST','PLAN_COMPLETED'])
+  assert.doesNotMatch(diag.body,/pear/i)
+  const status=await phone.get('/api/models')
+  assert.ok(JSON.parse(status.body).renewedAt>0)
+  assert.doesNotMatch(status.body+diag.body+result.body,/access-two|renew-two|test-subject|app_test_client/)
+  await phone.close()
+  const awake=await fixture(t,opts)
+  assert.equal((await awake.post('/api/estimate',{provider:'plan',text:'another pear'})).status,200)
+  assert.deepEqual([rotations,estimates,checks],[1,2,3])
+  assert.deepEqual(JSON.parse((await awake.post('/api/disconnect',{})).body),{connected:false,revoked:true})
+  assert.equal(revoked,1)
+  assert.equal(existsSync(sessionPath),false)
+  assert.equal(JSON.parse((await awake.get('/api/models')).body).connected,false)
+})
+test('grant cannot be installed with a modified envelope or unverified plan',async t=>{
+  const renewal=temporaryVault(t)
+  let checks=0
+  const f=await fixture(t,{directHostID,renewal,fetcher:async()=>{checks++;return Response.json({},{status:401})}})
+  for(const tamper of [true,false]){
+    const mac=linkFor(origin,(url,o)=>{
+      if(tamper&&url.endsWith('/install')){
+        const body=JSON.parse(o.body)
+        body.record=(body.record[0]==='A'?'B':'A')+body.record.slice(1)
+        o.body=JSON.stringify(body)
+      }
+      return f.fetcher(url,o)
+    })
+    await mac.check(f.code)
+    await assert.rejects(()=>mac.link(f.code,newGrant()))
+    assert.equal(checks,tamper?0:1)
+    assert.equal(existsSync(join(renewal.dir,'session.json')),false)
+  }
 })

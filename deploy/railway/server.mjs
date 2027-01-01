@@ -1,5 +1,5 @@
-// Owner-only Zest relay. One replica, one Mac, one meal in flight. No database.
-// The optional one-shot Railway check is separate from the everyday Mac relay.
+// One owner, one replica. Use a renewable private connection OR the legacy relay.
+import {openLink} from './link.mjs'
 import {createTest} from './direct.mjs'
 import http from 'node:http'
 import {createHash,createHmac,timingSafeEqual,randomBytes} from 'node:crypto'
@@ -51,12 +51,14 @@ function reply(res,status,data,extra={}){
 function deny(res,status=403){reply(res,status,{error:'Unavailable'})}
 function redirect(res,path,extra={}){reply(res,303,undefined,{Location:path,...extra})}
 
-export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,fetcher=fetch,pollMs=24000,jobMs=79000}={}){
+export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,renewal,fetcher=fetch,pollMs=24000,jobMs=79000}={}){
   if(typeof domain!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}\.up\.railway\.app$/.test(domain)
     ||![ownerHash,macHash,sessionKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))
     ||new Set([ownerHash,macHash,sessionKey]).size!==3)throw Error('Check Zest configuration')
   const origin='https://'+domain
-  const direct=createTest({origin,ownerHash,hostID:directHostID,fetcher})
+  if(renewal && [ownerHash,macHash,sessionKey].includes(renewal.secret))throw Error('Check Zest configuration')
+  const link=renewal?openLink({dir:renewal.dir,secret:renewal.secret,hostID:directHostID,ownerHash,origin,fetcher}):null
+  const direct=link?null:createTest({origin,ownerHash,hostID:directHostID,fetcher})
   const sign=t=>createHmac('sha256',sessionKey).update(origin+'|'+ownerHash+'|'+t).digest('base64url')
   function valid(req){
     const value=req.headers.cookie?.split(/;\s*/).find(c=>c.startsWith(keyName+'='))?.slice(keyName.length+1)
@@ -102,15 +104,40 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     job={res,id:random(),record,timer:setTimeout(()=>finish({error:'NETWORK'}),jobMs)}
     reply(worker.res,200,meal?{id:job.id,action:'estimate',text:meal.text,image:meal.image}:{id:job.id,action:'disconnect'})
   }
+  async function estimate(res,data){
+    const record={at:Date.now(),check:code(),steps:['PLAN_REQUEST']}
+    diagnostics.set(record.check,record);prune()
+    try{
+      const {model,items,method}=await link.estimate(data)
+      record.model=model
+      record.steps.push(items.length?'PLAN_COMPLETED':'NO_FOOD')
+      reply(res,200,{check:record.check,model,items,unknown:[],method})
+    }catch(e){
+      const reason=errors.has(e.message)?e.message:'UNKNOWN'
+      const [status,message]=errors.get(reason)
+      const error=reason==='NETWORK'?'Railway could not reach OpenAI. Try again later.':
+        reason==='PLAN_DISABLED'?'Open Zest Link on your Mac to reconnect your ChatGPT plan.':message
+      record.steps.push(reason)
+      reply(res,status,{check:record.check,error})
+    }finally{record.ms=Date.now()-record.at}
+  }
   async function handle(req,res){
     const path=req.url,get=req.method==='GET'||req.method==='HEAD'
-    if(get&&path==='/healthz')return reply(res,200,{ok:true})
+    if(get&&path==='/healthz')return reply(res,200,link?{ok:true,renewal:true}:{ok:true})
     if(req.headers.host!==domain || (req.headers.origin!==undefined&&req.headers.origin!==origin)||
        !/^\/(?!\/)/.test(path))return deny(res)
     if(path.startsWith('/bridge/')){
       // No browser credentials accepted here. The hashed verifier is distinct from the phone session.
       const auth=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)
       if(!auth||!equal(hash(auth[1]),macHash)||req.method!=='POST'||req.headers.origin!==undefined)return deny(res)
+      if(link){
+        if(!path.startsWith('/bridge/link/'))return deny(res)
+        if(req.headers['content-type']!=='application/json')return deny(res,400)
+        const data=JSON.parse(await read(req,92000))
+        if(!object(data))return deny(res,400)
+        const [status,result]=await link.admin(path.slice('/bridge/link/'.length),data)
+        return reply(res,status,result)
+      }
       if(path.startsWith('/bridge/direct/')){
         if(req.headers['content-type']!=='application/json')return deny(res,400)
         const data=JSON.parse(await read(req,26000))
@@ -133,6 +160,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       }
       return deny(res,404)
     }
+    if(link&&(path==='/direct'||path==='/unlock/direct'))return get?redirect(res,'/'):deny(res)
     if(path==='/direct'){
       if(!valid(req))return get?redirect(res,'/unlock/direct'):deny(res,401)
       if(get)return res.writeHead(200,{...headers,'Content-Type':mime['.html']}).end(direct.status())
@@ -160,7 +188,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     if(path.startsWith('/api/')){
       if(!valid(req))return deny(res,401)
       if(['cross-site','same-site'].includes(req.headers['sec-fetch-site']))return deny(res)
-      if(get&&path==='/api/models')return reply(res,200,{provider:'plan',host:'mac',renewable:true,
+      if(get&&path==='/api/models')return reply(res,200,link?{...link.status(),check:boot}:{provider:'plan',host:'mac',renewable:true,
         connected:!!listener||!!job,check:boot})
       if(get&&/^\/api\/check\/[0-9A-F]{8}$/.test(path)){
         prune()
@@ -173,7 +201,10 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
         !/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
       const data=JSON.parse(await read(req,path==='/api/estimate'?1810000:128))
       if(!object(data))return deny(res,400)
-      if(path==='/api/disconnect'&&!Object.keys(data).length)return dispatch(res,null)
+      if(path==='/api/disconnect'&&!Object.keys(data).length){
+        if(!link)return dispatch(res,null)
+        return reply(res,200,{connected:false,revoked:await link.disconnect()})
+      }
       if(path==='/api/test-event'){
         const record=diagnostics.get(data.check)
         const event=data.step==='saved'?'SAVED':data.step==='trend'?'TRENDS':''
@@ -186,7 +217,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
          !(data.text.trim()||data.image)||Object.keys(data).some(k=>!['text','provider','image'].includes(k))||
          (data.image!=null&&(typeof data.image!=='string'||data.image.length>1800000||
          !data.image.startsWith('data:image/jpeg;base64,'))))return deny(res,400)
-      return dispatch(res,data)
+      return link?estimate(res,data):dispatch(res,data)
     }
     if(!get)return deny(res,405)
     const name=path.split('?')[0].slice(1)||'index.html'
@@ -202,15 +233,19 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   })
   await new Promise((resolve,reject)=>server.once('error',reject).listen(port,host,resolve))
   return {port:server.address().port,async close(){
-    direct.close()
+    direct?.close()
+    const stopped=link?.close()
     if(listener){clearTimeout(listener.timer);reply(listener.res,503);listener=null}
     finish({error:'NETWORK'})
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
+    await stopped
   }}
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   try{
-    const app=await start({host:'0.0.0.0',port:Number(process.env.PORT||3000),
+    const {prepare}=await import('./storage.mjs')
+    const renewal=prepare()
+    const app=await start({renewal,host:'0.0.0.0',port:Number(process.env.PORT||3000),
       domain:process.env.ZEST_DOMAIN,directHostID:process.env.ZEST_DIRECT_HOST_ID,ownerHash:process.env.ZEST_OWNER_HASH,
       macHash:process.env.ZEST_MAC_HASH,sessionKey:process.env.ZEST_SESSION_KEY})
     console.log('Zest is ready')

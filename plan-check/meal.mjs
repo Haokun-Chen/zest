@@ -107,6 +107,11 @@ async function chooseModel(token, fetcher, {small = false, image = false} = {}) 
   return selected
 }
 
+// Validate a newly approved plan without sending a meal or generating output.
+export async function verifyPlanAccess(token, fetcher = fetch) {
+  await chooseModel(token, fetcher)
+}
+
 function formatEstimate(text) {
   // Only validated quantities reach the display, never arbitrary generated text.
   const meal = json(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'))

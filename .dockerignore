@@ -8,3 +8,8 @@
 !deploy/railway/direct.mjs
 !plan-check/
 !plan-check/meal.mjs
+!deploy/railway/storage.mjs
+!deploy/railway/link.mjs
+!plan-check/oauth.mjs
+!plan-check/vault.mjs
+!plan-check/transfer.mjs

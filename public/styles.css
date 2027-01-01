@@ -286,6 +286,8 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 .macSteps li:not(:last-child):after{content:"";position:absolute;top:34px;bottom:4px;left:14px;width:1px;background:var(--line)}
 .macSteps span{display:block;color:#51655a;font-size:.9rem;margin-top:3px}
 .macSteps .pairOrigin{overflow-wrap:anywhere;font-size:.85rem;font-weight:600;color:var(--green);-webkit-user-select:all;user-select:all}
+.renewalInfo{font-size:.95rem}
+.renewalInfo small{display:flex;align-items:center;gap:6px;margin-top:8px;color:var(--green);font-size:.83rem}
 .explain .unlockZest{display:flex;align-items:center;justify-content:center;text-decoration:none;color:white}
 #recentCheck{border-top:1px solid var(--line);padding-top:15px;margin-bottom:6px}
 #recentCheck .testCode{font-size:.84rem;margin:0}

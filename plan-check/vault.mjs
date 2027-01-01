@@ -1,6 +1,6 @@
 // One owner, one running service. Stop that service for administrative imports.
 // A Mac does the interactive OAuth verification before transferring one grant.
-import {randomUUID} from 'node:crypto'
+import {createCipheriv, createDecipheriv, createSecretKey, randomBytes, randomUUID} from 'node:crypto'
 import {constants, closeSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync,
   openSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs'
 import {isAbsolute, join, resolve} from 'node:path'
@@ -14,8 +14,43 @@ const expired=new Set(['invalid_grant','invalid_refresh_token','token_expired',
   'refresh_token_expired','refresh_token_invalidated','refresh_token_reused'])
 function fail(code='PLAN_DISABLED') { throw new Error(code) }
 
-function storage(dir) {
+const hostPattern=/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+// The Railway volume contains no copy of the key. Authenticate both the
+// format version and the installation identity, even if a file is moved.
+function protection(secret,host) {
+  const key=createSecretKey(Buffer.from(secret,'hex'))
+  const aad=Buffer.from('Zest OAuth session v1\0'+host)
+  function encrypt(session) {
+    const input=Buffer.from(JSON.stringify(session))
+    if(input.length>limit) fail('STORAGE')
+    const iv=randomBytes(12)
+    const cipher=createCipheriv('aes-256-gcm',key,iv,{authTagLength:16})
+    cipher.setAAD(aad)
+    const sealed=Buffer.concat([iv,cipher.update(input),cipher.final(),cipher.getAuthTag()])
+    return {version:1,sealed:sealed.toString('base64url')}
+  }
+  function decrypt(record) {
+    try {
+      if(record.version!==1 || typeof record.sealed!=='string' || Object.keys(record).length!==2) fail('STORAGE')
+      const data=Buffer.from(record.sealed,'base64url')
+      if(data.length<=28 || data.length>limit+28 || data.toString('base64url')!==record.sealed) fail('STORAGE')
+      const decipher=createDecipheriv('aes-256-gcm',key,data.subarray(0,12),{authTagLength:16})
+      decipher.setAAD(aad)
+      decipher.setAuthTag(data.subarray(-16))
+      const clear=Buffer.concat([decipher.update(data.subarray(12,-16)),decipher.final()])
+      return JSON.parse(clear.toString('utf8'))
+    } catch { fail('STORAGE') }
+  }
+  return {encrypt,decrypt}
+}
+
+function storage(dir,hostID,secret) {
   if(!dir || !isAbsolute(dir) || typeof process.getuid!=='function') fail('STORAGE')
+  if(hostID!==undefined && (typeof hostID!=='string' || !hostPattern.test(hostID))) fail('STORAGE')
+  if(secret!==undefined && (typeof secret!=='string' || !/^[0-9a-f]{64}$/i.test(secret))) fail('STORAGE')
+  // Leave room for base64 expansion without raising the plaintext limit.
+  const fileLimit=name=>secret!==undefined && name==='session.json' ? 2*limit : limit
   const owner=process.getuid()
   const root=resolve(dir)
   mkdirSync(root,{recursive:true,mode:0o700})
@@ -28,7 +63,7 @@ function storage(dir) {
       fd=openSync(join(root,name),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
       const stat=fstatSync(fd)
       if(!stat.isFile() || stat.uid!==owner || stat.nlink!==1 ||
-         (stat.mode&0o777)!==0o600 || stat.size>limit) fail('STORAGE')
+         (stat.mode&0o777)!==0o600 || stat.size>fileLimit(name)) fail('STORAGE')
       const value=JSON.parse(readFileSync(fd,'utf8'))
       if(!value || typeof value!=='object') fail('STORAGE')
       return value
@@ -47,7 +82,7 @@ function storage(dir) {
     const dest=join(root,name)
     const tmp=join(root,'.'+randomUUID()+'.part')
     const data=JSON.stringify(value)
-    if(Buffer.byteLength(data)>limit) fail('STORAGE')
+    if(Buffer.byteLength(data)>fileLimit(name)) fail('STORAGE')
     const fd=openSync(tmp,'wx',0o600)
     try {
       try { writeFileSync(fd,data); fsyncSync(fd) } finally { closeSync(fd) }
@@ -65,25 +100,39 @@ function storage(dir) {
   }
 
   // This file never comes from another installation, even during a re-link.
-  if(!read('host.json')) save('host.json',{host:'urn:uuid:'+randomUUID()})
+  if(!read('host.json')) save('host.json',{host:hostID??'urn:uuid:'+randomUUID()})
   const {host}=read('host.json')
-  if(!/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(host)) fail('STORAGE')
-  return {read:()=>read('session.json'),save:(s,replace)=>save('session.json',s,replace),erase}
+  if(typeof host!=='string' || !hostPattern.test(host) || (hostID!==undefined && host!==hostID)) fail('STORAGE')
+  const cipher=secret===undefined ? null : protection(secret,host)
+  return {
+    read(){
+      const record=read('session.json')
+      if(!record) return null
+      if(cipher) return cipher.decrypt(record)
+      if(Object.hasOwn(record,'sealed')) fail('STORAGE')
+      return record
+    },
+    save:(s,replace)=>save('session.json',cipher?cipher.encrypt(s):s,replace),
+    erase
+  }
 }
 
 function normalize(s) {
-  const {id,access,refresh,subject,expiresAt,scopes,earliestRefreshAt=0}=s??{}
+  const {id,access,refresh,subject,expiresAt,scopes,earliestRefreshAt=0,linkID,renewedAt=null}=s??{}
   const token=v=>typeof v==='string' && /^[\x21-\x7e]{1,24576}$/.test(v)
   if(typeof id!=='string' || !/^[\w.:-]{4,256}$/.test(id) || id==='dynamic_agent_client' ||
      !token(access) || !token(refresh) || access===refresh ||
      typeof subject!=='string' || !subject || subject.length>1024 ||
      !Number.isSafeInteger(expiresAt) || expiresAt<=0 || expiresAt>Date.now()+3_900_000 ||
      !Number.isSafeInteger(earliestRefreshAt) || earliestRefreshAt<0 ||
+     (linkID!==undefined && (typeof linkID!=='string' || !/^[\w-]{32}$/.test(linkID))) ||
+     (renewedAt!==null && (!Number.isSafeInteger(renewedAt) || renewedAt<=0)) ||
      !Array.isArray(scopes) || scopes.length>128 ||
      !scopes.every(scope=>typeof scope==='string' && /^[\x21-\x7e]{1,256}$/.test(scope)) ||
      !scopes.includes('chatgpt.tokens.use.direct') || !scopes.includes('resource.invoke')) fail()
   // Do not import a Mac host ID, browser cookies, ID token, email or any other fields.
-  return {id,subject,access,refresh,expiresAt,earliestRefreshAt,scopes:[...scopes]}
+  return {id,subject,access,refresh,expiresAt,earliestRefreshAt,scopes:[...scopes],
+    ...(linkID===undefined?{}:{linkID}),renewedAt}
 }
 
 async function requestRefresh(session,fetcher) {
@@ -107,7 +156,11 @@ async function requestRefresh(session,fetcher) {
       parts.push(chunk)
     }
     data=JSON.parse(Buffer.concat(parts).toString('utf8'))
-  } catch {fail('TEMPORARY')}
+  } catch {
+    // A successful but unreadable rotation may already have spent the old token.
+    if(response.ok) return null
+    fail('TEMPORARY')
+  }
   if(!response.ok) {
     const error=typeof data?.error==='string'?data.error:data?.error?.code
     if(expired.has(error) || error==='invalid_client') fail('EXPIRED')
@@ -116,8 +169,8 @@ async function requestRefresh(session,fetcher) {
   return data
 }
 
-export function openVault({dir=process.env.ZEST_STATE,fetcher=fetch}={}) {
-  const disk=storage(dir)
+export function openVault({dir=process.env.ZEST_STATE,fetcher=fetch,hostID,secret}={}) {
+  const disk=storage(dir,hostID,secret)
   const saved=disk.read()
   let session=saved?normalize(saved):null
   let renewing=null,stopping=null,closed=false
@@ -129,7 +182,8 @@ export function openVault({dir=process.env.ZEST_STATE,fetcher=fetch}={}) {
   }
   function install(input) {
     if(closed||stopping||renewing||session) fail('ACTIVE')
-    const clean=normalize(input)
+    // Only a successful rotation on this host counts as renewal.
+    const clean=normalize({...input,renewedAt:null})
     if(clean.expiresAt<=Date.now()) fail()
     try { disk.save(clean,false) } catch { fail('STORAGE') }
     session=clean
@@ -148,16 +202,19 @@ export function openVault({dir=process.env.ZEST_STATE,fetcher=fetch}={}) {
          !Number.isInteger(data.expires_in) ||
          data.expires_in<=0 || data.expires_in>3600 || next.refresh===session.refresh ||
          (data.client_id!==undefined && data.client_id!==session.id)) fail()
-      next.expiresAt=Date.now()+data.expires_in*1000
+      next.renewedAt=Date.now()
+      next.expiresAt=next.renewedAt+data.expires_in*1000
       next.earliestRefreshAt=refreshTime(data.earliest_refresh_at)
       if(data.scope!==undefined) next.scopes=data.scope.trim().split(/\s+/)
       const clean=normalize(next)
       disk.save(clean,true)
       Object.assign(session,clean)
     } catch {
-      forget()
-      if(typeof next.refresh==='string') await revoke(next,fetcher)
-      fail()
+      const cleared=forget()
+      const revoked=typeof next.refresh==='string' && !!next.refresh && await revoke(next,fetcher)
+      const failure=new Error('PLAN_DISABLED')
+      if(!cleared || !revoked) failure.cleanupFailed=true
+      throw failure
     }
   }
   async function ensure() {
@@ -180,7 +237,10 @@ export function openVault({dir=process.env.ZEST_STATE,fetcher=fetch}={}) {
     if(closed) return Promise.resolve(false)
     stopping=(async()=>{
       // Do not revoke an old token while its replacement is in flight.
-      if(renewing) await renewing.catch(()=>{})
+      if(renewing) {
+        try { await renewing }
+        catch(e) { if(e.cleanupFailed) return false }
+      }
       if(!session) return true
       const retiring={...session}
       const cleared=forget()
