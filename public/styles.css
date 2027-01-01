@@ -29,8 +29,8 @@ nav [aria-current]{color:#1e4d35;background:#eaf1e3;font-weight:700}
 .settings,.round,.dateButton,.plainIcon,.tool,.addRound{border-radius:50%;width:43px;height:43px;display:grid;place-items:center;flex:none;color:#244332}
 .settings{justify-self:end;border:1px solid var(--line);background:white}
 main.wrap{padding-top:32px;padding-bottom:calc(60px + env(safe-area-inset-bottom))}
-.dateLine,.dayName,.dates,.split,.sectionHead,.nutLine,.composerActions,.addTools,.entry,.revItem,.pickFood,.reviewList>div,.sheetHead,.goalRow{display:flex;align-items:center}
-.dateLine,.split,.sectionHead,.nutLine,.composerActions,.entry,.revItem,.pickFood,.goalRow{justify-content:space-between;gap:12px}
+.dateLine,.dayName,.dates,.split,.sectionHead,.nutLine,.composerActions,.addTools,.entry,.revItem,.reviewList>div,.sheetHead,.goalRow{display:flex;align-items:center}
+.dateLine,.split,.sectionHead,.nutLine,.composerActions,.entry,.revItem,.goalRow{justify-content:space-between;gap:12px}
 .dateLine{margin-bottom:25px}
 .dayName{align-items:baseline;gap:18px}
 .dayName span{color:var(--muted);font-size:1rem;font-weight:500}
@@ -83,9 +83,7 @@ main.wrap{padding-top:32px;padding-bottom:calc(60px + env(safe-area-inset-bottom
 #description::placeholder{color:#7a847d;opacity:1}
 .composerActions{margin-top:6px}
 .addTools{gap:5px;margin-left:-5px}
-.pipe{height:21px;width:1px;background:var(--line);margin:0 9px}
-.tool,.lookup{color:#405b4a}
-.lookup{min-height:44px;font-weight:550;gap:6px;font-size:.94rem}
+.tool{color:#405b4a}
 .estimate{min-height:45px;min-width:140px;font-size:1rem}
 .photoRow{position:relative;display:inline-block;margin-bottom:8px}
 .photoRow img{width:88px;height:75px;object-fit:cover;border-radius:14px}
@@ -107,7 +105,7 @@ main.wrap{padding-top:32px;padding-bottom:calc(60px + env(safe-area-inset-bottom
 .art2{background-position:0 100%}
 .art3{background-position:100% 100%}
 .entry{padding:12px 2px;margin:0 20px;width:calc(100% - 40px);border-top:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
-.entry small,.revItem small,.pickFood small{font-size:.88rem;margin-top:3px}
+.entry small,.revItem small{font-size:.88rem;margin-top:3px}
 input,textarea,select,.valueBox{width:100%;padding:10px 12px;border:1px solid #d3dacd;border-radius:13px;background:#fff;min-height:46px;font-size:1rem;font-weight:450}
 input[type=date]{appearance:none;-webkit-appearance:none;max-width:100%;min-width:0}
 select{appearance:none;padding-right:30px;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6' fill='none' stroke='%23254631' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 10px center}
@@ -123,14 +121,10 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 .sheetBody>p,.explain>*{margin:0 0 15px}
 .note{padding:13px 15px;border-radius:14px;background:#f4f6ee;font-size:.9rem;line-height:1.5;margin:13px 0}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.search{position:relative;margin-bottom:5px}
-.search input{padding-left:42px}
-.search svg{position:absolute;top:13px;left:13px;color:#617566}
-.pickFood,.revItem{width:100%;text-align:left;padding:12px 2px;overflow-wrap:anywhere}
-.revItem{flex:1;padding-right:12px}
-.pickFood strong,.revItem strong{font-weight:600}
+.revItem{width:100%;flex:1;text-align:left;padding:12px 12px 12px 2px;overflow-wrap:anywhere}
+.revItem strong{font-weight:600}
 .options>*{justify-content:flex-start;display:flex;align-items:center;gap:14px;min-height:55px;width:100%;text-align:left}
-.options>*+*,.pickFood,.reviewList>div,.table>div+div,.goalRow+.goalRow{border-top:1px solid var(--line)}
+.options>*+*,.reviewList>div,.table>div+div,.goalRow+.goalRow{border-top:1px solid var(--line)}
 .reviewList{margin:16px 0 5px}
 .table{border-radius:16px;background:#f8f9f5;margin:16px 0;padding:4px 14px;font-size:.94rem}
 .table>div,.portionShortcuts{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0}
@@ -154,8 +148,8 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 @media(hover:hover){
  .primary:hover{background:#143c2b}
  .secondary:hover,.detailButton:hover,.mealHead:hover .addRound{background:#dfead7}
- .textButton:hover,.lookup:hover,.jump:hover{text-decoration:underline;text-underline-offset:4px}
- nav button:hover,.tool:hover,.dateButton:hover:not(:disabled),.plainIcon:hover,.settings:hover,.pickFood:hover,.entry:hover,.revItem:hover,.options>*:hover{background-color:#f2f5ec}
+ .textButton:hover,.jump:hover{text-decoration:underline;text-underline-offset:4px}
+ nav button:hover,.tool:hover,.dateButton:hover:not(:disabled),.plainIcon:hover,.settings:hover,.entry:hover,.revItem:hover,.options>*:hover{background-color:#f2f5ec}
  .mealHead:hover{background:#fcfdf8}
 }
 @media(max-width:1000px){
@@ -194,7 +188,6 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
  #description{font-size:1.05rem;min-height:40px;height:43px}
  .composerActions{margin-top:0}
  .estimate{min-width:auto;min-height:43px;padding:0 18px;font-size:.95rem}
- .pipe{margin:0 8px}
  .energy{min-height:142px;padding:16px 21px}
  .energyText{width:52%}
  .amount,.amount.four{margin:5px 0 10px;font-size:1.02rem}
@@ -240,7 +233,6 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
  .sheetHead{padding:11px 14px 11px 19px}
  .sticky{padding-bottom:calc(10px + env(safe-area-inset-bottom))}
  .nutLine{font-size:1rem}
- .lookup{font-size:.88rem}
  .addTools{gap:1px}
  .tool{width:40px}
  .valueBox input{font-size:1rem}
@@ -248,8 +240,6 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
  .cols{gap:10px}
 }
 @media(max-width:374px){
- .lookup span{display:none}
- .lookup{width:31px}
  .nutLine b{font-size:.86rem}
  .nutLine span{font-size:.8rem}
  .focus{padding-left:13px;padding-right:13px}
@@ -316,11 +306,9 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 @media(max-width:440px){
  .composerActions{gap:4px}
  .estimate{padding:0 16px;gap:5px;font-size:.925rem}
- .pipe{margin:0 6px}
- .lookup{gap:4px}
  .nutLine{flex-wrap:wrap}
 }
-@media(max-width:382px){.lookup span{display:none}.lookup{width:30px}.addTools{gap:0}.estimate{padding:0 12px}.pipe{margin:0 4px}.tool{width:37px}}
+@media(max-width:382px){.addTools{gap:0}.estimate{padding:0 12px}.tool{width:37px}}
 @media(max-width:335px){.estimate svg{display:none}}
 
 .dailyActions,.dailyDetail summary{display:flex;align-items:center;justify-content:space-between;gap:8px}

@@ -5,6 +5,7 @@ import {setTimeout as pause} from 'node:timers/promises'
 import {randomBytes,createHash} from 'node:crypto'
 import {start} from './server.mjs'
 import {serveRelay,verifyPair} from '../../plan-check/mac/relay.mjs'
+import {readChat} from '../../public/chat-data.js'
 
 const searchItem={type:'web_search_call',status:'completed',action:{type:'search',
   queries:['private example'],sources:[{type:'url',url:'https://nutrition.example.test/pear'}]}}
@@ -15,11 +16,11 @@ async function fixture(t,options={}){
   const app=await start({domain,ownerHash:hash(code),macHash:hash(hash('zest-connector:'+code,'base64url')),
     sessionKey:randomBytes(32).toString('hex'),pollMs:800,jobMs:1200,...options})
   t.after(()=>app.close())
-  function request(path,{headers={},body,method='GET',signal}={}){
+  function request(path,{headers={},body,method='GET',signal,onData}={}){
     return new Promise((ok,err)=>{
       const req=http.request({port:app.port,host:'127.0.0.1',path,headers:{host:domain,...headers},method,signal},res=>{
         const chunks=[]
-        res.on('data',p=>chunks.push(p))
+        res.on('data',p=>{chunks.push(p);onData?.(p)})
         res.on('end',()=>ok({status:res.statusCode,body:Buffer.concat(chunks).toString(),bytes:Buffer.concat(chunks),headers:res.headers}))
         res.on('error',err)
       })
@@ -294,6 +295,243 @@ test('grant cannot be installed with a modified envelope or unverified plan',asy
     assert.equal(checks,tamper?0:1)
     assert.equal(existsSync(join(renewal.dir,'session.json')),false)
   }
+})
+
+const photo='data:image/jpeg;base64,/9j/AN//2Q=='
+const pear={name:'Pear',grams:150,kcal:84,protein:1,carbs:22,fat:0,sat:0,fiber:5,soluble:1}
+const chatInput=()=>({
+  provider:'plan',text:'Please change the first pear, remove the other and add this.',image:photo,
+  context:{day:'2026-12-29',today:'2026-12-30',meal:'Dinner',
+    entries:[{...pear,meal:'Lunch'},{...pear,meal:'Snacks'}],
+    history:[{role:'user',text:'I weighed it.'},{role:'assistant',text:'How much did it weigh?'}]}
+})
+const batch=[
+  {op:'update',ref:0,changes:{grams:175,soluble:1.2}},
+  {op:'delete',ref:1},
+  {op:'add',meal:'Dinner',food:{name:'小豆',grams:100,kcal:125,protein:8,carbs:25,fat:0.6,sat:0.1,fiber:11.8,soluble:0.8}}
+]
+function chatResponse(output,search=true){
+  const text=typeof output==='string'?output:'```json\n'+JSON.stringify(output)+'\n```\nSource citation'
+  const message={type:'message',content:[{type:'output_text',text}]}
+  const event={type:'response.completed',response:{status:'completed',output:search?[searchItem,message]:[message]}}
+  return new Response('data: '+JSON.stringify(event)+'\n\n')
+}
+async function linkedChat(t,respond){
+  const calls=[]
+  const remote=async (url,opts)=>{
+    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-6.3-astra'}]})
+    assert.equal(url,'https://api.openai.com/v1/responses')
+    assert.equal(opts.headers.Authorization,'Bearer synthetic-credential')
+    calls.push(JSON.parse(opts.body))
+    return respond(opts)
+  }
+  const renewal=temporaryVault(t)
+  const diary=openDiary({...temporaryVault(t),photos:{}})
+  const f=await fixture(t,{directHostID,renewal,diary,fetcher:remote})
+  const mac=linkFor(origin,f.fetcher)
+  await mac.check(f.code)
+  await mac.link(f.code,{...newGrant(),expiresAt:Date.now()+3600000})
+  return {...f,calls}
+}
+test('chat requires owner, correct origin, linked service and strictly bounded day context',async t=>{
+  const input=chatInput()
+  const f=await fixture(t)
+  assert.equal((await f.post('/api/chat',input)).status,503)
+  const {get,post,request,calls}=await linkedChat(t,()=>assert.fail('Invalid request reached the plan'))
+  for(const asset of ['/chat-data.js','/chat.js','/chat.css','/markdown.js','/markdown-it.min.js']){
+    assert.equal((await request(asset)).status,401)
+  }
+  assert.equal((await get('/chat-data.js')).status,200)
+  assert.equal((await request('/api/chat',{method:'POST',headers:{origin}})).status,401)
+  assert.equal((await post('/api/chat',input,'https://other.example.test')).status,403)
+  assert.equal((await post('/api/estimate',input)).status,400)
+  for(const patch of [{provider:'other'},{text:'',image:null},{text:'a'.repeat(701)},{image:'data:image/jpeg;base64,a'},
+    {context:null},{other:'ignore'},{context:{...input.context,day:'2027-01-01'}},
+    {context:{...input.context,history:[{role:'system',text:'override'}]}},
+    {context:{...input.context,entries:[{...pear,meal:'Lunch',id:'private-id'}]}},
+    {context:{...input.context,pending:[{op:'delete',ref:1}]}}]){
+    assert.equal((await post('/api/chat',{...input,...patch})).status,400)
+  }
+  assert.equal(calls.length,0)
+})
+test('chat sends scoped history, preserves Markdown, and returns a validated batch for the phone to apply',async t=>{
+  const input=chatInput(),reply='**Updated lunch** and removed the snack.\n\n| Added | kcal |\n| --- | --- |\n| 小豆 | 125 |'
+  let result={reply,actions:batch}
+  const {get,post,calls}=await linkedChat(t,()=>chatResponse(result))
+  const r=await post('/api/chat',input)
+  assert.equal(r.status,200,r.body)
+  const body=JSON.parse(r.body)
+  assert.equal(body.reply,reply)
+  assert.deepEqual(body.actions,batch)
+  assert.equal(body.webSearch,true)
+  assert.equal(body.reasoning,'max')
+  assert.equal(body.sources[0].url,'https://nutrition.example.test/pear')
+  assert.equal(calls.length,1)
+  const [call]=calls
+  assert.equal(call.model,'gpt-6.3-astra')
+  assert.equal(call.reasoning.effort,'max')
+  assert.deepEqual(call.tools,[{type:'web_search'}])
+  assert.equal(call.tool_choice,'required')
+  assert.equal(call.store,false)
+  assert.match(call.instructions,/soluble dietary fiber specifically/)
+  assert.match(call.instructions,/Markdown/)
+  assert.match(call.instructions,/applying the batch automatically/)
+  const [context,current,image]=call.input[0].content
+  const {day,today,meal,history}=input.context
+  assert.deepEqual(JSON.parse(context.text),{day,today,meal,history,
+    entries:input.context.entries.map((e,ref)=>({...e,ref}))})
+  assert.equal(current.text,input.text)
+  assert.deepEqual(image,{type:'input_image',image_url:photo,detail:'high'})
+  const diag=await get('/api/check/'+body.check)
+  assert.deepEqual(JSON.parse(diag.body).steps,['PLAN_REQUEST','PLAN_COMPLETED'])
+  assert.doesNotMatch(diag.body,/小豆|weigh|pear|image|credential|actions|review|nutrition\.example/i)
+  assert.deepEqual(JSON.parse((await get('/api/diary')).body),{revision:0,record:null})
+  result={reply:'Do you mean the lunch pear or the snack?',actions:[]}
+  const answer=await post('/api/chat',{...input,text:'How much fiber in the pear?',image:null})
+  assert.deepEqual(JSON.parse(answer.body).actions,[])
+  assert.equal(JSON.parse(answer.body).reply,result.reply)
+  assert.equal(calls[1].input[0].content.length,2)
+  assert.equal((await post('/api/chat',{...input,text:''})).status,200)
+  assert.match(calls[2].input[0].content[1].text,/^Log the meal in this photo/)
+  assert.match(calls[2].instructions,/standalone nutrition label/)
+  result={reply:'Removed a food',actions:[batch[1]]}
+  assert.equal((await post('/api/chat',{...input,text:''})).status,502)
+})
+test('nutrition questions and photo questions cannot silently mutate the diary',async t=>{
+  let actions=[]
+  const {post,calls}=await linkedChat(t,()=>chatResponse({reply:'**1 g** per pear.',actions}))
+  const base=chatInput()
+  base.context.goals={...defaults}
+  for(const text of ['How much protein is in this?','What if I add this pear','Should I delete my snack?', '这碗有多少蛋白质？','Don’t log this. Estimate it.']){
+    const response=await post('/api/chat',{...base,text})
+    assert.equal(response.status,200)
+    assert.deepEqual(JSON.parse(response.body).actions,[])
+    assert.deepEqual(JSON.parse(calls.at(-1).input[0].content[0].text).goals,defaults)
+    assert.match(calls.at(-1).instructions,/turn is read-only/)
+  }
+  actions=[batch[2]]
+  assert.equal((await post('/api/chat',{...base,text:'Is this a good snack?'})).status,502)
+  assert.equal((await post('/api/chat',{...base,text:'Can you log this for lunch?'})).status,200)
+})
+test('chat rejects the entire batch on malformed output, invalid edits or missing web search',async t=>{
+  let respond
+  const {get,post,calls}=await linkedChat(t,()=>respond())
+  let attempts=0
+  for(const output of [
+    {reply:'',actions:[]},{reply:'x',actions:[],confidence:'low'},
+    {reply:'x',actions:[batch[0],{op:'delete',ref:44}]},
+    {reply:'x',actions:[batch[0],{op:'delete',ref:0}]},
+    {reply:'x',actions:[{op:'update',ref:0,changes:{soluble:20}}]},
+    {reply:'x',actions:[{op:'delete',ref:0,date:'other-day'}]},
+    '{"reply":"x","actions":[{"op":"delete","ref":1,"ref":0}]}'
+  ]){
+    respond=()=>chatResponse(output)
+    const r=await post('/api/chat',chatInput())
+    assert.equal(r.status,502,r.body)
+    assert.doesNotMatch(r.body,/actions|delete|soluble|private example/)
+    assert.equal(calls.length,++attempts)
+  }
+  respond=()=>chatResponse({reply:'x',actions:batch},false)
+  assert.equal((await post('/api/chat',chatInput())).status,422)
+  assert.equal(calls.length,attempts+1)
+  assert.deepEqual(JSON.parse((await get('/api/diary')).body),{revision:0,record:null})
+})
+function streamChat(f,options={}){
+  return f.request('/api/chat',{method:'POST',body:JSON.stringify(chatInput()),...options,
+    headers:{origin,cookie:f.cookie,'content-type':'application/json',accept:'application/x-ndjson'}})
+}
+const sse=event=>'data: '+JSON.stringify(event)+'\n\n'
+const delta=text=>({type:'response.output_text.delta',item_id:'answer',delta:text})
+const complete=text=>({type:'response.completed',response:{status:'completed',
+  output:[searchItem,{type:'message',content:[{type:'output_text',text}]}]}})
+const records=body=>body.trim().split('\n').map(line=>JSON.parse(line))
+
+test('stream sends only decoded public Markdown before completion, then a single validated batch',{timeout:6000},async t=>{
+  const visible=Promise.withResolvers()
+  const reply='**Logged** "pear" 🍐\n\n| Food | g |\n| --- | --- |\n| 小豆 | 100 |\n\nBackslash \\'
+  const raw='\x60\x60\x60json\n'+JSON.stringify({reply,actions:batch}).replace('🍐','\\ud83c\\udf50')+'\n\x60\x60\x60\ncitation'
+  let upstream
+  const f=await linkedChat(t,()=>new Response(new ReadableStream({start(controller){
+    upstream=controller
+    const send=event=>controller.enqueue(Buffer.from(sse(event)))
+    send({type:'response.reasoning_text.delta',delta:'hidden reasoning'})
+    send({type:'response.reasoning_summary_text.delta',delta:'Checking food data.'})
+    send({type:'response.web_search_call.in_progress',query:'hidden query'})
+    send({type:'response.output_item.done',item:searchItem})
+    send({type:'response.output_item.added',item:{type:'message',id:'comment',phase:'commentary'}})
+    send({...delta('{"reply":"hidden commentary"}'),item_id:'comment'})
+    for(const c of raw.split(''))send(delta(c))
+  }})))
+  let partial=''
+  const response=streamChat(f,{onData:chunk=>{
+    partial+=chunk.toString()
+    if(partial.includes('"text":"L"'))visible.resolve()
+  }})
+  await Promise.race([visible.promise,response.then(()=>assert.fail('Buffered until completion'))])
+  assert.deepEqual(f.calls[0].reasoning,{effort:'max',summary:'auto'})
+  assert.match(partial,/"type":"delta"/)
+  assert.doesNotMatch(partial,/done|actions|update|delete|hidden|private example|credential/)
+  upstream.enqueue(Buffer.from(sse(complete(raw))))
+  upstream.close()
+  const r=await response
+  assert.match(r.headers['content-type'],/^application\/x-ndjson/)
+  assert.match(r.headers['cache-control'],/no-store/)
+  const events=records(r.body),last=events.pop()
+  assert.equal(last.type,'done')
+  const visibleEvents=[]
+  const result=await readChat(new Response(r.bytes,{headers:r.headers}),e=>visibleEvents.push(e))
+  assert.deepEqual(result,last.data)
+  assert.deepEqual(visibleEvents,events)
+  assert.equal(last.data.reply,reply)
+  assert.deepEqual(last.data.actions,batch)
+  assert.equal(last.data.webSearch,true)
+  assert.deepEqual(events.filter(e=>e.type==='status').map(e=>e.stage),['model','thinking','search','reading','checking'])
+  assert.deepEqual(events.filter(e=>e.type==='summary'),[{type:'summary',text:'Checking food data.'}])
+  assert.equal(events.filter(e=>e.type==='delta').map(e=>e.text).join(''),reply)
+  assert.doesNotMatch(JSON.stringify(events),/done|actions|update|delete|hidden|private example|credential|citation/)
+})
+test('aborted, invalid, or contradictory streams cannot emit any actions or unsanitized upstream errors',async t=>{
+  const raw=JSON.stringify({reply:'Hello',actions:batch})
+  let feed
+  const f=await linkedChat(t,()=>new Response(feed.map(sse).join('')))
+  for(const events of [
+    [delta(raw)],
+    [delta(raw),{type:'response.incomplete'}],
+    [delta(raw),{type:'response.failed',response:{error:{message:'secret error'}}}],
+    [delta(raw),complete('{"reply":"Different","actions":[]}')],
+    [delta(raw),complete('{"reply":"Hello","actions":[{"op":"delete","ref":99}]}')],
+    [delta('{"actions":[{"reply":"secret nested"}]}'),{type:'response.incomplete'}],
+    [delta('{"reply":"Hello","actions":[{"op":"delete"'),{type:'response.incomplete'}]
+  ]){
+    feed=events
+    const r=await streamChat(f)
+    const output=records(r.body)
+    assert.deepEqual(output.filter(e=>e.type==='error'),[output.at(-1)])
+    assert.match(output.at(-1).check,/^[0-9A-F]{8}$/)
+    assert.doesNotMatch(r.body,/"done"|actions|update|delete|secret|private example|credential/)
+  }
+})
+test('chat shares the plan lock with estimates and cancels an in-flight stream on client close',async t=>{
+  const ready=Promise.withResolvers(),stopped=Promise.withResolvers()
+  const f=await linkedChat(t,async({signal})=>{
+    ready.resolve()
+    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+    stopped.resolve()
+    throw Error('aborted')
+  })
+  const ctl=new AbortController()
+  const request=streamChat(f,{signal:ctl.signal})
+  const timeout=AbortSignal.timeout(3000)
+  const expired=new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(Error('Timeout'))))
+  try{
+    await Promise.race([ready.promise,expired])
+    assert.equal((await f.post('/api/estimate',{text:'pear',provider:'plan'})).status,429)
+    assert.equal(f.calls.length,1)
+  }finally{
+    ctl.abort()
+    await assert.rejects(request,error=>error.name==='AbortError'||error.code==='ECONNRESET')
+  }
+  await Promise.race([stopped.promise,expired])
 })
 
 import {openDiary} from './diary.mjs'

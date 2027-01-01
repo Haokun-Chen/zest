@@ -2,7 +2,7 @@
 // receives a plan credential. No scheduled requests or paid API fallback.
 import {openVault} from '../../plan-check/vault.mjs'
 import {identifier,newID,proof,unpack} from '../../plan-check/transfer.mjs'
-import {estimateMeal,verifyPlanAccess} from '../../plan-check/meal.mjs'
+import {diaryChat,estimateMeal,verifyPlanAccess} from '../../plan-check/meal.mjs'
 
 export function openLink({dir,secret,hostID,ownerHash,origin,fetcher}){
   if(!hostID||!dir||!secret||secret===ownerHash)throw Error('STORAGE')
@@ -53,7 +53,7 @@ export function openLink({dir,secret,hostID,ownerHash,origin,fetcher}){
     }
     return stopping
   }
-  async function estimate(data,signal){
+  async function estimate(data,signal,emit){
     if(request)throw Error('BUSY')
     const control=request=new AbortController()
     let session
@@ -61,12 +61,13 @@ export function openLink({dir,secret,hostID,ownerHash,origin,fetcher}){
       // OAuth rotation must persist even if the iPhone cancels the meal.
       session=await vault.ensure()
       signal?.throwIfAborted()
-      const result=await estimateMeal(session.access,data,(url,options)=>{
+      const run=data.context?diaryChat:estimateMeal
+      const result=await run(session.access,data,(url,options)=>{
         if(vault.current()!==session)throw Error('PLAN_DISABLED')
         const combined=AbortSignal.any([options.signal,control.signal,signal].filter(Boolean))
         combined.throwIfAborted()
         return fetcher(url,{...options,signal:combined})
-      })
+      },emit)
       if(vault.current()!==session)throw Error('PLAN_DISABLED')
       return result
     }catch(e){

@@ -1,6 +1,7 @@
 // One owner, one replica. Use a renewable private connection OR the legacy relay.
 import {openLink} from './link.mjs'
 import {createTest} from './direct.mjs'
+import {validateActions,validateContext} from '../../public/chat-data.js'
 import http from 'node:http'
 import {createHash,createHmac,timingSafeEqual,randomBytes} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -15,7 +16,8 @@ const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Re
   'Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
   'Permissions-Policy':'geolocation=(), microphone=()'}
 const shell=new Set(['index.html','app.js','sync.js','data.js','foods.js','icons.js','trends.js','sw.js',
-  'styles.css','trends.css','dm-sans.woff2','fraunces.woff2','citrus.png','illustrations.png'])
+  'styles.css','trends.css','chat-data.js','chat.js','chat.css','markdown.js','markdown-it.min.js',
+  'dm-sans.woff2','fraunces.woff2','citrus.png','illustrations.png'])
 const icons=new Set(['manifest.webmanifest','apple-touch-icon.png','icon-192.png','icon-512.png','zest.svg'])
 const hour=3600000, ttl=90*24*hour, keyName='__Host-zest'
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -74,9 +76,11 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   function prune(){
     for(const [k,row] of diagnostics)if(Date.now()-row.at>24*hour||diagnostics.size>50)diagnostics.delete(k)
   }
-  function respondMeal(res,record,{items,model,webSearch,reasoning,sources}){
+  function respondMeal(res,record,{items,model,webSearch,reasoning,sources,reply:answer,actions},context,emit){
+    // The phone applies the validated batch to the matching snapshot and syncs once.
+    if(context&&!validateActions(actions,context.entries))throw Error('INCOMPLETE')
     record.model=model
-    record.steps.push(items.length?'PLAN_COMPLETED':'NO_FOOD')
+    record.steps.push(context||items.length?'PLAN_COMPLETED':'NO_FOOD')
     // The diagnostics map keeps the mode, never queries, source URLs, or food data.
     const details={}
     if(webSearch===true && reasoning==='max'){
@@ -84,7 +88,10 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       record.webSearch=details.webSearch=true
       details.sources=Array.isArray(sources)?sources.slice(0,6):[]
     }
-    reply(res,200,{check:record.check,model,items,unknown:[],method:'ChatGPT · '+model,...details})
+    const result=context?{reply:answer,actions}:{items,unknown:[],method:'ChatGPT · '+model}
+    const data={check:record.check,model,...result,...details}
+    if(emit)emit({type:'done',data})
+    else reply(res,200,data)
   }
   function finish(data){
     const current=job
@@ -117,24 +124,35 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     job={res,id:random(),record,timer:setTimeout(()=>finish({error:'NETWORK'}),jobMs)}
     reply(worker.res,200,meal?{id:job.id,action:'estimate',text:meal.text,image:meal.image}:{id:job.id,action:'disconnect'})
   }
-  async function estimate(res,data){
+  async function estimate(res,data,stream=false){
     const record={at:Date.now(),check:code(),steps:['PLAN_REQUEST']}
     diagnostics.set(record.check,record);prune()
     const controller=new AbortController()
     const cancel=()=>controller.abort()
     res.once('close',cancel)
+    const emit=stream?event=>{
+      if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+'\n')
+    }:null
     try{
-      respondMeal(res,record,await link.estimate(data,controller.signal))
+      if(emit){
+        res.writeHead(200,{...headers,'Content-Type':'application/x-ndjson; charset=utf-8',
+          'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+        emit({type:'status',stage:'model'})
+      }
+      const result=await link.estimate(data,controller.signal,emit)
+      respondMeal(res,record,result,data.context,emit)
     }catch(e){
       const reason=errors.has(e.message)?e.message:'UNKNOWN'
       const [status,message]=errors.get(reason)
       const error=reason==='NETWORK'?'Railway could not reach OpenAI. Try again later.':
         reason==='PLAN_DISABLED'?'Open Zest Link on your Mac to reconnect your ChatGPT plan.':message
       record.steps.push(reason)
-      reply(res,status,{check:record.check,error})
+      if(emit)emit({type:'error',error,check:record.check})
+      else reply(res,status,{check:record.check,error})
     }finally{
       res.off('close',cancel)
       record.ms=Date.now()-record.at
+      if(emit&&!res.destroyed&&!res.writableEnded)res.end()
     }
   }
   async function diaryRequest(req,res,path,get){
@@ -242,7 +260,8 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       }
       if(req.method!=='POST'||req.headers.origin!==origin||
         !/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
-      const data=JSON.parse(await read(req,path==='/api/estimate'?1810000:128))
+      const chat=path==='/api/chat'
+      const data=JSON.parse(await read(req,chat?2048000:path==='/api/estimate'?1810000:128))
       if(!object(data))return deny(res,400)
       if(path==='/api/disconnect'&&!Object.keys(data).length){
         if(!link)return dispatch(res,null)
@@ -255,12 +274,16 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
         if(!record.steps.includes(event))record.steps.push(event)
         return reply(res,200,{ok:true})
       }
-      if(path!=='/api/estimate')return deny(res,404)
+      if(!chat&&path!=='/api/estimate')return deny(res,404)
+      if(chat&&!link)return reply(res,503,{error:'Diary chat requires a linked Railway service.'})
+      if(chat&&!validateContext(data.context))return deny(res,400)
+      const fields=chat?['text','provider','image','context']:['text','provider','image']
       if(data.provider!=='plan'||typeof data.text!=='string'||data.text.length>700||
-         !(data.text.trim()||data.image)||Object.keys(data).some(k=>!['text','provider','image'].includes(k))||
+         !(data.text.trim()||data.image)||Object.keys(data).some(k=>!fields.includes(k))||
          (data.image!=null&&(typeof data.image!=='string'||data.image.length>1800000||
          !data.image.startsWith('data:image/jpeg;base64,'))))return deny(res,400)
-      return link?estimate(res,data):dispatch(res,data)
+      const stream=chat&&req.headers.accept?.split(',').some(type=>type.trim().toLowerCase().split(';')[0]==='application/x-ndjson')
+      return link?estimate(res,data,stream):dispatch(res,data)
     }
     if(!get)return deny(res,405)
     const name=path.split('?')[0].slice(1)||'index.html'

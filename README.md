@@ -10,13 +10,19 @@ Track protein, saturated fat, soluble fiber and energy on iPhone. Log manually o
 2. Open **Zest Link.app** on your Mac. Verify the address against your Railway dashboard, enter the same code and choose **Check my service**.
 3. Choose **Continue with ChatGPT**. Complete a fresh sign-in on that Mac and approve **Use your ChatGPT plan** if offered. To stay within your allowance, disable extra credits for apps in [ChatGPT usage settings](https://chatgpt.com/settings/usage).
 4. Approve **Link my private service** to transfer your renewable session. The server checks your model catalog before saving. After confirmation, quit Zest Link. Your Mac can sleep.
-5. On iPhone, check **Settings → ChatGPT plan**. Enter “40 g oats and one banana” and tap **Estimate**. Review portions and nutrients before saving. Test photos separately.
+5. On iPhone, check **Settings → ChatGPT plan**. Try “How much protein is in 40 g oats and one banana?” and tap the up arrow. Questions give answers. Meal descriptions save automatically.
 
 The server renews access on demand. Settings shows the last successful renewal once one occurs. After about 30 days without a refresh you may need to link again. Estimates stop if access fails. Manual logging still works. There is no paid API fallback.
 
-## Meal estimates
+## Diary chat
 
-Each diary estimate uses GPT-6.3 Astra with max reasoning, web search and your ChatGPT plan. Search must complete before a meal can be returned. The review includes links from search results when available. Zest reports an error if a required capability is unavailable. The older single-meal connection test uses a separate request.
+Select a date, then send a message or a meal photo. The personal Railway deployment streams Markdown replies. Examples include “Log yogurt and blueberries for breakfast”, “Actually it was 100 g of yogurt”, “Set its protein to 12 g, remove the berries and add a banana to lunch” and “How much more protein would meet my goal?” Informational questions should leave your log unchanged. For a photo you only want to ask about, include your question. A photo of a meal sent alone means to log it.
+
+Clear requests apply automatically in a single batch of up to 30 changes to the selected date. A day can contain up to 100 entries for chat. Edits can change portions, meal types or individual nutrients. Check your log because AI can misinterpret a request. **Undo** reverses the latest batch while this chat is open and the day still matches. A deleted photo may be held in memory for Undo. A new chat, a different date or a reload clears the conversation and Undo. Manual logging works independently.
+
+Tap the activity line for streamed search events and any public reasoning summary OpenAI provides. Zest also displays its own connection, validation and save steps. The response is tentative until the stream finishes. Stopping a reply or losing the connection before completion leaves the diary unchanged.
+
+Each chat request uses GPT-6.3 Astra with max reasoning, web search and your ChatGPT plan. Search must complete before a result can be saved. Links come from search results when available. Zest reports an error if a required capability is unavailable. The older single-meal connection test uses a separate request.
 
 Use the same text and photo you would give ChatGPT. Mention portion size and preparation. The model prioritizes nutrition labels and food composition tables, and can estimate soluble fiber from a closely matched food. For adzuki, the reference rows are 04002, 04004 and 04006 in the [MEXT table](https://www.mext.go.jp/en/policy/science_technology/policy/title01/detail01/sdetail01/1385122.htm). Unsupported soluble fiber remains unknown. Keep the app open while it works. The wait limit is 4 minutes 45 seconds. An interrupted request may still count toward plan usage.
 
@@ -24,13 +30,13 @@ Use the same text and photo you would give ChatGPT. Mention portion size and pre
 
 Open **Settings → Private backup** on each device and wait for **Up to date**. Existing local entries sync when you open the updated app. Check this status before moving devices. Use **Sync now** to retry. You can log meals offline. The app merges independent changes by entry ID. If conflicting changes need a decision, export the local diary first and choose which copy to keep.
 
-Confirmed foods, portions, dates, meal types, nutrition and goals sync to an encrypted SQLite snapshot on the private volume. A confirmed meal photo is compressed on the phone, then encrypted on the server and stored once in the private object bucket. Tap a logged entry and open **Meal photo** to view or remove it. Removing the last reference schedules deletion. Photos taken before this feature were never retained by Zest.
+Logged foods, portions, dates, meal types, nutrition and goals sync to an encrypted SQLite snapshot on the private volume. When a message with a photo adds foods, the phone compresses the photo and the server encrypts it and stores it once in the private object bucket. Tap a logged entry and open **Meal photo** to view or remove it. Removing the last reference schedules deletion.
 
 ## Privacy and recovery
 
 - The phone keeps an offline diary, a sync baseline and pending photo uploads. Safari and the installed app can have separate offline data. Export before clearing any website data. A JSON export has entries, goals and image IDs. Photo bytes live separately. Sync mirrors deletions, so keep independent exports.
 - The service decrypts diary data for authenticated devices. Anyone with your code or a signed-in browser can access it. Server administrators can access the encryption keys. Protect all three. Railway storage contains encrypted data and opaque IDs. Keep the volume, private bucket and keys together when moving the service.
-- Submitted meals pass through Railway to OpenAI with `store: false`. Web searches may send food-related terms to search providers. Provider policies apply. The app excludes original meal descriptions, unconfirmed images, search terms and links from the diary. Temporary diagnostics contain codes, stages, timing and model settings.
+- Each message sends the text, attached image, up to six recent exchanges, selected day's foods and portions, nutrition values, goals and dates through Railway to OpenAI with `store: false`. Existing photo files and diary IDs stay out of the model context. Web searches may send food-related terms to search providers. Provider policies apply. The chat transcript, search links and images from answer-only turns stay out of the diary. Temporary diagnostics contain codes, stages, timing and model settings.
 - After consent, Zest Link transfers fresh access and refresh tokens over HTTPS. The server encrypts them on disk. Admins could access them. Anyone with your code could use your plan. Disable preview deployments and body logging. Keep Railway private.
 - To switch accounts or revoke access, select **Settings → ChatGPT plan → Disconnect ChatGPT**. If revocation is uncertain, the server is lost, or secrets leak, disconnect Zest in **ChatGPT → Settings → Security and login → Sign in with ChatGPT**. Rotate exposed secrets. Preserve the volume, key and host ID across redeploys. If the key is lost, revoke access and start fresh.
 
