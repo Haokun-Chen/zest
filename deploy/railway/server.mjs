@@ -1,6 +1,7 @@
 // One owner, one replica. Use a renewable private connection OR the legacy relay.
 import {openLink} from './link.mjs'
 import {createTest} from './direct.mjs'
+import {validSteering} from '../../plan-check/meal.mjs'
 import {validateActions,validateContext} from '../../public/chat-data.js'
 import http from 'node:http'
 import {createHash,createHmac,timingSafeEqual,randomBytes} from 'node:crypto'
@@ -37,6 +38,7 @@ const errors=new Map(Object.entries({
   NETWORK:[502,'Check that your Mac is awake with Zest Connect running.'],
   UNSUPPORTED:[422,'Your ChatGPT plan did not support this request.'],
   BUSY:[429,'An estimate is still in progress. Please wait.'],
+  SUPERSEDED:[409,'A newer message replaced this request.'],
   UNKNOWN:[502,'Unable to finish your estimate.']
 }))
 async function read(req,max,binary=false){
@@ -128,20 +130,33 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     const record={at:Date.now(),check:code(),steps:['PLAN_REQUEST']}
     diagnostics.set(record.check,record);prune()
     const controller=new AbortController()
-    const cancel=()=>controller.abort()
+    let heartbeat
+    const cancel=()=>{clearInterval(heartbeat);controller.abort()}
     res.once('close',cancel)
     const emit=stream?event=>{
-      if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+'\n')
+      if(res.destroyed||res.writableEnded)return
+      heartbeat.refresh()
+      res.write(JSON.stringify(event)+'\n')
     }:null
     try{
       if(emit){
+        // Keep an otherwise silent stream open through idle proxies. Blank
+        // lines are ignored by readChat and never appear as activity events.
+        heartbeat=setInterval(()=>{
+          if(!res.destroyed&&!res.writableEnded)res.write('\n')
+        },12000)
         res.writeHead(200,{...headers,'Content-Type':'application/x-ndjson; charset=utf-8',
+          'X-Zest-Check':record.check,
           'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
         res.flushHeaders()
       }
       const result=await link.estimate(data,controller.signal,emit)
       respondMeal(res,record,result,data.context,emit)
     }catch(e){
+      if(controller.signal.aborted){
+        record.steps.push('CLIENT_CLOSED')
+        return
+      }
       const reason=errors.has(e.message)?e.message:'UNKNOWN'
       const [status,message]=errors.get(reason)
       const error=reason==='NETWORK'?'Railway could not reach OpenAI. Try again later.':
@@ -150,6 +165,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       if(emit)emit({type:'error',error,check:record.check})
       else reply(res,status,{check:record.check,error})
     }finally{
+      clearInterval(heartbeat)
       res.off('close',cancel)
       record.ms=Date.now()-record.at
       if(emit&&!res.destroyed&&!res.writableEnded)res.end()
@@ -277,11 +293,12 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       if(!chat&&path!=='/api/estimate')return deny(res,404)
       if(chat&&!link)return reply(res,503,{error:'Diary chat requires a linked Railway service.'})
       if(chat&&!validateContext(data.context))return deny(res,400)
-      const fields=chat?['text','provider','image','context']:['text','provider','image']
+      const fields=chat?['text','provider','image','context','steer']:['text','provider','image']
       if(data.provider!=='plan'||typeof data.text!=='string'||data.text.length>700||
          !(data.text.trim()||data.image)||Object.keys(data).some(k=>!fields.includes(k))||
          (data.image!=null&&(typeof data.image!=='string'||data.image.length>1800000||
          !data.image.startsWith('data:image/jpeg;base64,'))))return deny(res,400)
+      if(chat&&!validSteering(data))return deny(res,400)
       const stream=chat&&req.headers.accept?.split(',').some(type=>type.trim().toLowerCase().split(';')[0]==='application/x-ndjson')
       return link?estimate(res,data,stream):dispatch(res,data)
     }

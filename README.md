@@ -20,7 +20,11 @@ Select a date, then send a message or a meal photo. The personal Railway deploym
 
 Clear requests apply automatically in a single batch of up to 30 changes to the selected date. A day can contain up to 100 entries for chat. Edits can change portions, meal types or individual nutrients. Check your log because AI can misinterpret a request. **Undo** reverses the latest batch while this chat is open and the day still matches. A deleted photo may be held in memory for Undo. A new chat, a different date or a reload clears the conversation and Undo. The meal log is read-only. Tap a food to see its nutrients. To change a meal, send a message in the main chat.
 
-Activity icons respond to reasoning and web search events from OpenAI. When OpenAI provides a public reasoning summary, it streams above the reply. Tap the excerpt to expand it after the answer starts. No summary appears when the stream omits one. The response is tentative until the stream finishes. Stopping a reply or losing the connection before completion leaves the diary unchanged.
+Send corrections or extra details while Zest is thinking or replying. Zest cancels the unfinished attempt and sends the pending messages together, with the latest correction taking precedence. Each attempt may count toward plan usage. You can send up to 12 messages of 700 characters each and one photo before the reply finishes. Only the latest completed reply can change your diary.
+
+Activity icons respond to reasoning and web search events from OpenAI. When OpenAI provides a public reasoning summary, it streams above the reply. Tap the excerpt to expand it after the answer starts. No summary appears when the stream omits one. Stopping a reply or losing the connection before completion leaves the diary unchanged. A single message returns to the empty input box. For multiple messages or if you already have a draft, tap **Retry** to resend the pending messages together.
+
+Zest uses the selected day's foods, your goals and up to six recent exchanges in the same tab. Linking your plan does not give Zest access to ChatGPT memory or past ChatGPT conversations. Include any relevant details from other chats when you send your message.
 
 Each chat request uses GPT-6.3 Astra with max reasoning, web search and your ChatGPT plan. Search must complete before a result can be saved. Links come from search results when available. Zest reports an error if a required capability is unavailable. The older single-meal connection test uses a separate request.
 

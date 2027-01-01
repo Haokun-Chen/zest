@@ -207,10 +207,13 @@ export async function readChat(response,emit=()=>{}){
   }
   try{
     while(!ended){
-      const {value,done}=await reader.read()
+      const {value,done}=await reader.read().catch(error=>{
+        if(error?.name==='AbortError')throw error
+        throw Error('STREAM_LOST')
+      })
       ended=done
       if(value&&(budget-=value.byteLength)<0)incomplete()
-      buffer+=decoder.decode(value,{stream:!ended})
+      try{buffer+=decoder.decode(value,{stream:!ended})}catch{incomplete()}
       if(stream){
         const lines=buffer.split('\n')
         buffer=lines.pop()

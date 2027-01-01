@@ -17,7 +17,7 @@ try{
  const raw=localStorage.getItem(storage)
  if(raw){const data=JSON.parse(raw);if(!validate(data))throw Error();record=data}
 }catch{corrupt=true}
-let page='diary',day=localDay(),lastToday=day,photo=null,text='',locked=false,request=null
+let page='diary',day=localDay(),lastToday=day,photo=null,text='',photoRead=0
 let toastTimer
 const names={diary:'Diary',trends:'Trends',goals:'Goals'}
 const navIcons={diary:'book-open',trends:'chart-no-axes-combined',goals:'target'}
@@ -55,8 +55,9 @@ function btn(action,icon,label,classes='round',extra='',size=21){
  return `<button type="button" data-do="${action}" class="${classes}" aria-label="${label}" title="${label}" ${extra}>${I(icon,size)}</button>`
 }
 function show(p='diary',d=day,scroll=true){
- if(locked&&request)request.abort()
+ photoRead++
  if(day!==d){text='';photo=null;chat.reset()}
+ else chat.cancel()
  page=p;day=d>localDay()?localDay():d
  $('#toast').classList.remove('show')
  if(modal.open)modal.close()
@@ -146,7 +147,8 @@ function diary(){
  const rows=todayEntries()
  root.innerHTML=dateControls()+`<div class="dashboard">${summary(totals(rows))}${composer()}${mealCards(rows)}</div>`
  const f=$('#description')
- f.addEventListener('input',()=>{text=f.value;f.style.height='auto';f.style.height=Math.min(f.scrollHeight+1,138)+'px'})
+ f.addEventListener('input',()=>{text=f.value;resizeDraft(f);chat.state()})
+ if(text)resizeDraft(f)
  f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();estimate()}})
  if(photo) $('.photoRow img').src=photo
  chat.draw()
@@ -158,7 +160,7 @@ function refreshDiary(){
    $('.overview').outerHTML=summary(totals(rows))
    const opened=new Set([...root.querySelectorAll('.foodDetails[open]')].map(el=>el.dataset.id))
    $('.meals').outerHTML=mealCards(rows,opened)
-   if(locked)busy(true)
+   if(chat.active)chat.state()
  }else if(page==='trends')renderTrends(root,{...record,day,openDiary:d=>show('diary',d)})
  else if(page==='goals'&&!$('#goals')?.dataset.dirty&&!$('#goals')?.contains(document.activeElement))goals()
 }
@@ -205,11 +207,13 @@ function status(msg,error=false){
  if(el){el.textContent=msg;el.classList.toggle('over',error)}
 }
 async function readPhoto(file){
- if(!file||locked)return
+ if(!file)return
+ const version=++photoRead
  if(file.size>35000000)return status('Choose a smaller photo (up to 35 MB).',true)
  const url=URL.createObjectURL(file)
  try{
    const img=new Image();img.src=url;await img.decode()
+   if(version!==photoRead)return
    const scale=Math.min(1,800/Math.max(img.naturalWidth,img.naturalHeight))
    const c=document.createElement('canvas')
    c.width=Math.max(1,Math.round(img.naturalWidth*scale));c.height=Math.max(1,Math.round(img.naturalHeight*scale))
@@ -217,8 +221,8 @@ async function readPhoto(file){
    ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0,c.width,c.height)
    photo=c.toDataURL('image/jpeg',.86)
    $('.photoRow img').src=photo;$('.photoRow').hidden=false
-   status('')
- }catch{status('Couldn’t read this picture. Try taking a photo or choosing a JPEG.',true)}
+   status('');chat.state()
+ }catch{if(version===photoRead)status('Couldn’t read this picture. Try taking a photo or choosing a JPEG.',true)}
  finally{URL.revokeObjectURL(url)}
 }
 // Citations belong to this reply only. Never attach them to a saved food.
@@ -253,49 +257,39 @@ function estimateFeatures(data){
 function modelName(model){
  return model==='gpt-6.3-astra'?'GPT-6.3 Astra':model
 }
-function busy(active){
- locked=active
- $('.settings').disabled=active
- if(!$('.compose'))return
- for(const el of document.querySelectorAll('.compose button:not(.estimate),.compose textarea,[data-do="all"]'))el.disabled=active
- chat.state(active)
+function resizeDraft(field){
+ field.style.height='auto'
+ field.style.height=field.value?Math.min(field.scrollHeight+1,138)+'px':''
 }
-async function estimate(){
- if(locked){request?.abort();return}
- if(!text.trim()&&!photo){chat.handle('openChat');$('#description').focus();return}
- if(text.length>700)return status('Use up to 700 characters per message.',true)
- const ctl=request=new AbortController(),timeout=setTimeout(()=>ctl.abort('timeout'),285000)
- busy(true);status('')
- $('#description').blur()
- try{
-   // Verify the server and plan before sharing a description or photo.
-   await refreshPlan()
-   if(ctl.signal.aborted)return
-   if(plan&&!plan.needsUnlock&&(!plan.railwayHost||!plan.renewable)){
-     status('Chat needs your linked Railway service. Your message hasn’t been sent.',true)
-     return
-   }
-   if(disconnecting||!plan?.connected){status('Your message hasn’t been sent.');aiSettings(false);return}
-   if(corrupt)return status('Check your diary storage in Settings before sending.',true)
-   const field=$('#description')
-   field.value='';field.style.height=''
-   $('.photoRow').hidden=true
-   const error=await chat.send({text:text.trim(),image:photo,meal:mealFromText()||guessMeal(),signal:ctl.signal})
-   if(error){status(error,true);return}
-   text='';photo=null
- }catch(e){
-   if(ctl.signal.reason==='timeout')status('The reply timed out. Nothing changed. Check your plan usage before retrying.',true)
-   else if(ctl.signal.aborted)status('Stopped. Nothing changed.')
-   else status('Couldn’t reach ChatGPT. Check your connection and try again.',true)
- }finally{
-    clearTimeout(timeout);request=null;busy(false)
-    if($('#description')){
-      $('#description').value=text
-      $('.photoRow').hidden=!photo
-      if(photo)$('.photoRow img').src=photo
-      else $('.photoRow img').removeAttribute('src')
-    }
+function setDraft(message,image){
+ text=message;photo=image;photoRead++
+ const field=$('#description')
+ if(!field)return
+ field.value=text
+ resizeDraft(field)
+ $('.photoRow').hidden=!photo
+ if(photo)$('.photoRow img').src=photo
+ else $('.photoRow img').removeAttribute('src')
+}
+function estimate(){
+ if(!text.trim()&&!photo){
+   if(!chat.active)chat.handle('openChat')
+   $('#description').focus()
+   return
  }
+ if(text.length>700)return status('Use up to 700 characters per message.',true)
+ chat.send({text:text.trim(),image:photo,meal:mealFromText()||guessMeal()})
+}
+async function ready(signal){
+ // Verify the linked service before sharing any message or photo.
+ await refreshPlan()
+ if(signal.aborted)return
+ if(plan&&!plan.needsUnlock&&(!plan.railwayHost||!plan.renewable))return 'Chat needs your linked Railway service. Your message hasn’t been sent.'
+ if(disconnecting||!plan?.connected){
+   aiSettings(false)
+   return 'Your message hasn’t been sent.'
+ }
+ if(corrupt)return 'Check your diary storage in Settings before sending.'
 }
 
 // Load a saved photo only when the matching food is expanded.
@@ -447,6 +441,7 @@ const checkSteps=new Map(Object.entries({
  PLAN_LIMIT:'Plan limit reached',MODEL_UNAVAILABLE:'Model unavailable',NO_FOOD:'No foods found',
  SEARCH_UNAVAILABLE:'Web search unavailable',MAX_UNAVAILABLE:'Max reasoning unavailable',
  TEMPORARY:'Temporarily unavailable',UNKNOWN:'Request failed',BUSY:'Server busy',
+ SUPERSEDED:'Replaced by a newer message',CLIENT_CLOSED:'Connection closed before completion',
  INCOMPLETE:'Incomplete result',UNSUPPORTED:'Unsupported input',NETWORK:'Connection failed'
 }))
 async function showCheck(box,check){
@@ -581,7 +576,7 @@ document.addEventListener('click',async ev=>{
  const button=ev.target.closest('[data-do]')
  if(!button)return
  const action=button.dataset.do
- if(['openChat','closeChat','clearChat','undoChat','chatIdea'].includes(action))return chat.handle(action,button)
+ if(['openChat','closeChat','clearChat','undoChat','chatIdea','retryChat'].includes(action))return chat.handle(action,button)
  if(Object.hasOwn(names,action)){show(action);return}
  switch(action){
   case 'settings':settings();break
@@ -591,7 +586,8 @@ document.addEventListener('click',async ev=>{
   case 'next':if(day<localDay())show('diary',shift(day,1));break
   case 'all':showAll();break
   case 'capture':case 'library':case 'restore':$('#'+action).click();break
-  case 'removePhoto':photo=null;$('.photoRow img').removeAttribute('src');$('.photoRow').hidden=true;break
+  case 'removePhoto':setDraft(text,null);chat.state();break
+  case 'stop':chat.cancel();break
   case 'estimate':estimate();break
   case 'resetGoals':$('#goals').dataset.dirty='1';for(const k of Object.keys(defaults))$('#g-'+k).value=defaults[k];break
   case 'retrySync':
@@ -624,7 +620,7 @@ document.addEventListener('change',e=>{
 })
 function midnight(){
  const now=localDay()
- if(lastToday!==now&&!modal.open&&!locked&&!text&&!photo&&!$('.isChat')){
+ if(lastToday!==now&&!modal.open&&!chat.active&&!text&&!photo&&!$('.isChat')){
    if(day===lastToday&&page==='diary')show('diary',now)
    lastToday=now
  }
@@ -652,6 +648,12 @@ const sync=createSync({
  onStatus:()=>queueMicrotask(showBackupStatus)
 })
 const chat=createChat({
+ ready,status,clearDraft:()=>setDraft('',null),
+ restoreDraft:(message,image)=>{
+   if(text||photo)return false
+   setDraft(message,image)
+   return true
+ },
  esc,getDay:()=>day,getRecord:()=>record,photos:sync,links:estimateLinks,notify:announce,
  save:next=>{if(!update(next))return false;refreshDiary();return true},
  checked:(check,saved)=>{

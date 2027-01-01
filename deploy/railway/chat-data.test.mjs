@@ -251,6 +251,18 @@ test('an interrupted connection after a done event still fails closed',async()=>
   await assert.rejects(readChat(new Response(chunks,{headers})),{name:'AbortError'})
 })
 
+test('a dropped connection is distinct from a truncated reply and idle heartbeats never appear in chat',async()=>{
+  const lost=new ReadableStream({start(c){c.error(new TypeError('Load failed'))}})
+  await assert.rejects(readChat(new Response(lost,{headers})),/STREAM_LOST/)
+  for(const body of ['\n\n',line({type:'delta',text:'Partial'})+'\n',new Uint8Array([0xe2,0x82])]){
+    await assert.rejects(readChat(new Response(body,{headers})),/INCOMPLETE/)
+  }
+  const seen=[]
+  const result=await readChat(new Response('\n\n'+line(terminal)+'\n',{headers}),event=>seen.push(event))
+  assert.deepEqual(result,data)
+  assert.deepEqual(seen,[])
+})
+
 import {markdown} from '../../public/markdown.js'
 test('chat formats Markdown and tables without activating HTML, links or media from model output',()=>{
   const out=markdown('**Protein**\n\n- Oats\n- Milk\n\n|Food|g|\n|---|---:|\n|Oats|12|')

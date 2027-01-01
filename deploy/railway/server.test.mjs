@@ -16,9 +16,10 @@ async function fixture(t,options={}){
   const app=await start({domain,ownerHash:hash(code),macHash:hash(hash('zest-connector:'+code,'base64url')),
     sessionKey:randomBytes(32).toString('hex'),pollMs:800,jobMs:1200,...options})
   t.after(()=>app.close())
-  function request(path,{headers={},body,method='GET',signal,onData}={}){
+  function request(path,{headers={},body,method='GET',signal,onData,onHeaders}={}){
     return new Promise((ok,err)=>{
       const req=http.request({port:app.port,host:'127.0.0.1',path,headers:{host:domain,...headers},method,signal},res=>{
+        onHeaders?.(res.headers)
         const chunks=[]
         res.on('data',p=>{chunks.push(p);onData?.(p)})
         res.on('end',()=>ok({status:res.statusCode,body:Buffer.concat(chunks).toString(),bytes:Buffer.concat(chunks),headers:res.headers}))
@@ -594,11 +595,12 @@ test('chat shares the plan lock with estimates and cancels an in-flight stream o
     throw Error('aborted')
   })
   const ctl=new AbortController()
-  const request=streamChat(f,{signal:ctl.signal})
+  const check=Promise.withResolvers()
+  const request=streamChat(f,{signal:ctl.signal,onHeaders:h=>check.resolve(h['x-zest-check'])})
   const timeout=AbortSignal.timeout(3000)
   const expired=new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(Error('Timeout'))))
   try{
-    await Promise.race([ready.promise,expired])
+    await Promise.race([Promise.all([ready.promise,check.promise]),expired])
     assert.equal((await f.post('/api/estimate',{text:'pear',provider:'plan'})).status,429)
     assert.equal(f.calls.length,1)
   }finally{
@@ -606,6 +608,8 @@ test('chat shares the plan lock with estimates and cancels an in-flight stream o
     await assert.rejects(request,error=>error.name==='AbortError'||error.code==='ECONNRESET')
   }
   await Promise.race([stopped.promise,expired])
+  const report=await f.get('/api/check/'+await check.promise)
+  assert.deepEqual(JSON.parse(report.body).steps,['PLAN_REQUEST','CLIENT_CLOSED'])
 })
 
 import {openDiary} from './diary.mjs'

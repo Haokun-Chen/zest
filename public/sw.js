@@ -1,6 +1,6 @@
 // Cache only the app shell. Never cache photos, API calls or sign-in pages.
-const CACHE='zest-plan-14'
-const SHELL=['/','/index.html','/styles.css?plan=14','/trends.css','/trends.js','/app.js?plan=14','/chat.css','/chat.js','/chat-data.js','/markdown.js','/markdown-it.min.js','/sync.js','/icons.js','/data.js','/foods.js','/dm-sans.woff2','/fraunces.woff2','/citrus.png','/illustrations.png','/manifest.webmanifest','/zest.svg','/apple-touch-icon.png','/icon-192.png','/icon-512.png']
+const CACHE='zest-plan-15'
+const SHELL=['/','/index.html','/styles.css?plan=15','/trends.css','/trends.js','/app.js?plan=15','/chat.css','/chat.js','/chat-data.js','/markdown.js','/markdown-it.min.js','/sync.js','/icons.js','/data.js','/foods.js','/dm-sans.woff2','/fraunces.woff2','/citrus.png','/illustrations.png','/manifest.webmanifest','/zest.svg','/apple-touch-icon.png','/icon-192.png','/icon-512.png']
 self.addEventListener('install',ev=>ev.waitUntil((async()=>{
  const cache=await caches.open(CACHE)
  await Promise.all(SHELL.map(async path=>{
