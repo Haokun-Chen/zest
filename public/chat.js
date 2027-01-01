@@ -9,7 +9,6 @@ const stages={
   search:'Searching the web',reading:'Web search complete',writing:'Writing reply',checking:'Checking the response',
   photos:'Preparing photo recovery',saving:'Updating your diary'
 }
-const opened='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-9 9 11 11 0 0 1-4.1-.85L3 21l1.3-5A9 9 0 1 1 21 11.5Z"/></svg>'
 const arrow='<svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.25" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
 const stop='<svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>'
 const summary=actions=>['add','update','delete'].map((op,i)=>{
@@ -38,7 +37,7 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
     </section>`
   }
   function actions(){
-    return `<div class="chatActions"><button class="openChat" data-do="openChat">${opened}Chat</button>
+    return `<div class="chatActions"><button hidden class="openChat" data-do="openChat" aria-label="Resume chat">Resume</button>
       <button class="primary estimate" data-do="estimate" aria-label="Send message" title="Send message">${arrow}</button></div>`
   }
   function state(active){
@@ -80,8 +79,7 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
     if(!area)return
     area.hidden=!expanded
     $('.compose').classList.toggle('isChat',expanded)
-    $('.openChat').hidden=expanded
-    $('.openChat').innerHTML=opened+(turns.length?'Resume':'Chat')
+    $('.openChat').hidden=expanded||!turns.length
     field.placeholder=expanded?'Message Zest…':'Log a meal or ask about your diary…'
     if(!expanded)return
     const log=$('.chatScroll')

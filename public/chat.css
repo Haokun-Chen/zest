@@ -88,7 +88,7 @@
   .chatActions{gap:8px}
   .compose .tool{width:37px}
 }
-@media(max-width:340px){.openChat svg{display:none}.chatReceipt{font-size:.78rem}.compose #description{height:50px}}
+@media(max-width:340px){.chatReceipt{font-size:.78rem}.compose #description{height:50px}}
 @media(prefers-reduced-motion:reduce){.thinking .stepName{background:none;color:var(--green)}}
 .chatSteps summary{max-width:100%;flex-wrap:wrap}
 .stepPreview{display:-webkit-box;flex-basis:100%;width:100%;max-width:100%;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.4;color:var(--muted);font-size:.875rem;margin:0 0 6px}
