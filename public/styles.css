@@ -287,9 +287,6 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 .estimateLinks{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;border-top:1px solid #d7e1ce;padding-top:6px;margin:9px 0 -5px;font-size:.84rem}
 .estimateLinks a{display:inline-flex;align-items:center;gap:3px;min-height:34px;max-width:100%;font-weight:600}
 #breakdown b{white-space:nowrap}
-#planStatus{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:0 6px;font-size:.85rem;color:var(--green);margin:10px 0 -7px;padding-top:3px;border-top:1px solid var(--line)}
-#planStatus button,#planStatus a{display:inline-flex;align-items:center;min-height:36px;text-align:left;gap:6px}
-#planStatus a{font-weight:500}
 .connectSteps{padding-left:1.4em;font-size:.95rem}
 .connectSteps li{padding-left:.25em;margin-bottom:12px}
 .connectSteps li::marker{color:var(--green);font-weight:700}
@@ -323,5 +320,5 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
  .lookup{gap:4px}
  .nutLine{flex-wrap:wrap}
 }
-@media(max-width:382px){.lookup span{display:none}.lookup{width:30px}.addTools{gap:0}.estimate{padding:0 12px}.pipe{margin:0 4px}.tool{width:37px}#planStatus{font-size:.8rem}}
+@media(max-width:382px){.lookup span{display:none}.lookup{width:30px}.addTools{gap:0}.estimate{padding:0 12px}.pipe{margin:0 4px}.tool{width:37px}}
 @media(max-width:335px){.estimate svg{display:none}}

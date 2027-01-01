@@ -112,7 +112,6 @@ function composer(){
  <div class="pipe"></div><button class="lookup" data-do="browse">${I('search',19)}<span>Foods</span></button></div>
  <button class="primary estimate" data-do="estimate">${I('sparkles',19)}Estimate</button>
  </div>
- <div id="planStatus" aria-live="polite"></div>
  <div class="status" role="status"></div>
  </section>`
 }
@@ -134,7 +133,6 @@ function mealCards(rows){
 function diary(){
  const rows=todayEntries()
  root.innerHTML=dateControls()+`<div class="dashboard">${summary(totals(rows))}${composer()}${mealCards(rows)}</div>`
- renderPlan()
  const f=$('#description')
  f.addEventListener('input',()=>{text=f.value;f.style.height='auto';f.style.height=Math.min(f.scrollHeight+1,138)+'px'})
  f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();estimate()}})
@@ -648,11 +646,10 @@ function railwayInfo(ready){
  <p class="small">Estimate sends your text and photo through your personal Railway server to OpenAI. Food queries may go to web search providers. Zest backs up confirmed entries and their photos separately. Estimates stop if your plan is unavailable.</p>`
 }
 function renderPlan(lookup=false){
- const bar=$('#planStatus')
  const box=$('#provider')
+ if(!box)return
  if(plan?.needsUnlock){
-   if(bar)bar.innerHTML=`<button data-do="ai">${I('info',16)}Unlock Zest${I('chevron-right',15)}</button>`
-   if(box)box.innerHTML=`<p>Enter your Zest login code to use estimates again. You can still log meals manually on this device.</p>
+   box.innerHTML=`<p>Enter your Zest login code to use estimates again. You can still log meals manually on this device.</p>
    ${text||photo?'<p class="small">Unlocking reloads the diary. Your unsaved meal description or photo will be cleared.</p>':''}
    <a class="primary wide unlockZest" href="/unlock">Unlock Zest</a>`
    return
@@ -660,8 +657,6 @@ function renderPlan(lookup=false){
  const ready=plan?.connected,privateHost=plan?.privateHost,mac=plan?.macHost,railway=plan?.railwayHost
  const label=ready?'Using ChatGPT plan':railway?'Link your ChatGPT plan':mac?'Open Zest Connect on your Mac':privateHost?'Connect ChatGPT on your Mac':plan?'Connect ChatGPT on your Cloud desktop':
    plan===null?'Check ChatGPT connection':'Checking ChatGPT…'
- if(bar)bar.innerHTML=`<button data-do="ai" ${locked?'disabled':''}>${I(ready?'circle-check':'info',16)}${label}${ready?'':I('chevron-right',15)}</button>${ready?manageUsage:''}`
- if(!box)return
  const until=ready&&!privateHost&&Number.isFinite(plan.expiresAt)?' until '+new Date(plan.expiresAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''
  const recent=privateHost?recentCode():''
  const setupCode=privateHost?(ready&&recent?'':plan.check):(ready&&lastCheck?lastCheck:plan?.check)

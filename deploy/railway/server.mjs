@@ -285,30 +285,57 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   }}
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+  let stage='private mount'
   try{
     const {prepare}=await import('./storage.mjs')
     const renewal=prepare()
     let diary,photoCheck
     if(process.env.ZEST_DIARY_KEY!==undefined){
-      const {openDiary}=await import('./diary.mjs')
-      const {openPhotos}=await import('./photos.mjs')
       const env=process.env
-      if(!renewal||[renewal.secret,env.ZEST_SESSION_KEY,env.ZEST_OWNER_HASH,env.ZEST_MAC_HASH].includes(env.ZEST_DIARY_KEY))throw Error()
-      const photos=openPhotos({bucket:env.ZEST_PHOTO_BUCKET,endpoint:env.ZEST_PHOTO_ENDPOINT,
-        region:env.ZEST_PHOTO_REGION,accessKeyId:env.ZEST_PHOTO_ACCESS_KEY_ID,secretAccessKey:env.ZEST_PHOTO_SECRET_ACCESS_KEY})
-      // A transient bucket outage must not stop the diary or OpenAI connection.
-      photoCheck=await photos.probe().then(()=>true,()=>false)
-      console.log(photoCheck?'Photo storage verified':'Photo storage unavailable at startup')
-      diary=openDiary({dir:renewal.dir,secret:env.ZEST_DIARY_KEY,photos})
+      try{
+        stage='database module'
+        const {openDiary}=await import('./diary.mjs')
+        stage='database configuration'
+        if(!renewal||[renewal.secret,env.ZEST_SESSION_KEY,env.ZEST_OWNER_HASH,env.ZEST_MAC_HASH].includes(env.ZEST_DIARY_KEY))throw Error()
+        // If the bucket is temporarily unavailable, keep the encrypted
+        // diary and the iPhone upload queue intact.
+        const unavailable=async()=>{throw Error('STORAGE')}
+        let photos={get:unavailable,put:unavailable,remove:unavailable}
+        photoCheck=false
+        try{
+          stage='photo module'
+          const {openPhotos}=await import('./photos.mjs')
+          for(const field of ['BUCKET','REGION','ENDPOINT','ACCESS_KEY_ID','SECRET_ACCESS_KEY']){
+            stage='photo variable '+field
+            const value=env['ZEST_PHOTO_'+field]
+            if(!value||value.startsWith('$'+'{{'))throw Error()
+          }
+          stage='photo endpoint configuration'
+          photos=openPhotos({bucket:env.ZEST_PHOTO_BUCKET,endpoint:env.ZEST_PHOTO_ENDPOINT,
+            region:env.ZEST_PHOTO_REGION,accessKeyId:env.ZEST_PHOTO_ACCESS_KEY_ID,secretAccessKey:env.ZEST_PHOTO_SECRET_ACCESS_KEY})
+          stage='bucket connectivity'
+          await photos.probe()
+          photoCheck=true
+          console.log('Photo storage verified')
+        }catch(e){diagnose(stage,e)}
+        stage='encrypted database'
+        diary=openDiary({dir:renewal.dir,secret:env.ZEST_DIARY_KEY,photos})
+        console.log('Diary storage verified')
+      }catch(e){diagnose(stage,e)}
       delete env.ZEST_DIARY_KEY
       delete env.ZEST_PHOTO_ACCESS_KEY_ID
       delete env.ZEST_PHOTO_SECRET_ACCESS_KEY
-      console.log('Diary storage verified')
     }
+    stage='private connection'
     const app=await start({renewal,diary,photoCheck,host:'0.0.0.0',port:Number(process.env.PORT||3000),
       domain:process.env.ZEST_DOMAIN,directHostID:process.env.ZEST_DIRECT_HOST_ID,ownerHash:process.env.ZEST_OWNER_HASH,
       macHash:process.env.ZEST_MAC_HASH,sessionKey:process.env.ZEST_SESSION_KEY})
     console.log('Zest is ready')
     for(const event of ['SIGINT','SIGTERM'])process.once(event,()=>app.close())
-  }catch{console.error('Check Zest settings and restart the service.');process.exitCode=1}
+  }catch(e){diagnose(stage,e);process.exitCode=1}
+  function diagnose(area,e){
+    const safe=['ERR_UNKNOWN_BUILTIN_MODULE','ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT',
+      'ERR_REQUIRE_ESM','ENOENT','EACCES','EPERM','ERR_SQLITE_ERROR']
+    console.error('Unavailable at '+area+(safe.includes(e?.code)?' ('+e.code+')':''))
+  }
 }
