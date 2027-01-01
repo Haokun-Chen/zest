@@ -137,7 +137,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       if(emit){
         res.writeHead(200,{...headers,'Content-Type':'application/x-ndjson; charset=utf-8',
           'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
-        emit({type:'status',stage:'model'})
+        res.flushHeaders()
       }
       const result=await link.estimate(data,controller.signal,emit)
       respondMeal(res,record,result,data.context,emit)

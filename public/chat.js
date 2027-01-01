@@ -4,22 +4,14 @@ import {contextEntries,validateContext,applyChanges,sameDay,undoChanges,readChat
 import {markdown} from './markdown.js'
 
 const $=s=>document.querySelector(s)
-const stages={
-  diary:'Reading your diary',model:'Connecting to ChatGPT',thinking:'Thinking',
-  search:'Searching the web',reading:'Web search complete',writing:'Writing reply',checking:'Checking the response',
-  photos:'Preparing photo recovery',saving:'Updating your diary'
-}
 const arrow='<svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.25" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
 const stop='<svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>'
-const summary=actions=>['add','update','delete'].map((op,i)=>{
+const summary=actions=>['add','update','delete','removePhoto'].map((op,i)=>{
   const count=actions.filter(a=>a.op===op).length
-  return count?count+' '+['added','updated','deleted'][i]:''
+  return count?count+' '+['added','updated','deleted',count===1?'photo removed':'photos removed'][i]:''
 }).filter(Boolean).join(' · ')
 const bottom=el=>{if(el)el.scrollTop=el.scrollHeight}
 const nearEnd=el=>el&&el.scrollHeight-el.scrollTop-el.clientHeight<62
-const duration=s=>s<60?s+'s':Math.floor(s/60)+'m '+s%60+'s'
-const elapsed=t=>Math.max(0,Math.floor((Date.now()-t.started)/1000))
-
 // Only the current tab holds the conversation. Use a fresh snapshot on every turn.
 export function createChat({esc,getDay,getRecord,save,photos,links,notify,checked}){
   let date,turns=[],expanded=false,running=null,undo=null
@@ -49,16 +41,24 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
     send.classList.toggle('stop',active)
     for(const b of document.querySelectorAll('.chatWindow button'))b.disabled=active
   }
-  function stepList(t){
-    const active=t===running
-    const working=active&&!t.firstWord
-    const label=working?stages[t.steps.at(-1)]:'Worked for '+duration(t.firstWord||t.elapsed)
-    const heading=working&&t.summary?t.summary.split('\n\n').at(-1).split('\n')[0].replace(/[*_#`]/g,'').trim():''
-    return `<summary class="${working?'thinking':''}"><span class="stepName" ${working?'role="status"':''}>${label}</span>
-      ${working?`<span class="chatClock">${duration(elapsed(t))}</span>`:''}${I('chevron-right',14)}
-      ${heading?'<span class="stepPreview">'+esc(heading)+'</span>':''}</summary>
-      <div class="chatTrail"><ol>${t.steps.map((s,i)=>`<li>${active&&i===t.steps.length-1?'<span class="chatPulse"></span>':I('check',14)}${stages[s]}</li>`).join('')}</ol>
-      ${t.summary?'<div class="chatMarkdown chatReason">'+markdown(t.summary)+'</div>':''}</div>`
+  // Activity is optional. All visible text here comes from public summary
+  // parts. An in-progress tool event changes only its corresponding icon.
+  function activity(t){
+    const live=t===running&&!t.reply
+    const body=t.summary.trim()
+    if(live){
+      const icon=t.stage==='search'
+        ?'<span class="streamSearch" role="status" aria-label="Web search in progress">'+I('search',16)+'</span>'
+        :t.stage==='thinking'&&!body?'<span class="streamThinking" role="status" aria-label="Reasoning in progress"></span>':''
+      return (body?'<div class="chatMarkdown chatReason" dir="auto">'+markdown(body)+'</div>':'')+icon
+    }
+    if(!body)return ''
+    // Keep the exact Markdown summary available after the answer starts.
+    const excerpt=body.split('\n')[0].replace(/^[#> ]+|[*_`]/g,'').trim()||body
+    return `<details class="chatSteps">
+      <summary aria-label="Reasoning summary"><span dir="auto">${esc(excerpt)}</span>${I('chevron-right',15)}</summary>
+      <div class="chatMarkdown chatReason" dir="auto">${markdown(body)}</div>
+    </details>`
   }
   function renderTurn(t){
     const active=t===running
@@ -67,7 +67,7 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
       <div class="question">${t.image?'<img alt="Meal sent" src="'+t.image+'">':''}
       ${t.text?'<p dir="auto">'+esc(t.text)+'</p>':t.image?'':'<p>Meal photo</p>'}</div>
       <div class="response${active?' responding':''}">
-        <details class="chatSteps">${stepList(t)}</details>
+        <div class="chatActivity">${activity(t)}</div>
         <div class="chatMarkdown" dir="auto">${markdown(t.reply)}</div>
         ${t.links||''}
         ${receipt?`<div class="chatReceipt">${I('circle-check',16)}<span>${esc(receipt)}</span>
@@ -127,18 +127,13 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
   function progress(t,event){
     if(t!==running)return
     if(event.type==='status'){
-      if(!Object.hasOwn(stages,event.stage)||t.steps.at(-1)===event.stage)return
-      if(t.steps.length<32)t.steps.push(event.stage)
-      t.stepsChanged=true
-    }else if(event.type==='summary'){t.summary+=event.text;t.stepsChanged=true}
-    else if(event.type==='delta'){
-      if(!t.firstWord){
-        t.firstWord=Math.max(1,elapsed(t))
-        t.steps.push('writing')
-        t.stepsChanged=true
-        const steps=$('.responding .chatSteps')
-        if(steps)steps.open=false
-      }
+      t.stage=event.stage
+      t.activityChanged=true
+    }else if(event.type==='summary'){
+      t.summary+=event.text
+      t.activityChanged=true
+    }else if(event.type==='delta'){
+      if(!t.reply)t.activityChanged=true
       t.reply+=event.text
     }
     if(t.frame)return
@@ -148,9 +143,12 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
       const log=$('.chatScroll'),response=$('.responding')
       if(!response)return
       const follow=nearEnd(log)
-      if(t.stepsChanged){
-        response.querySelector('.chatSteps').innerHTML=stepList(t)
-        t.stepsChanged=false
+      if(t.activityChanged){
+        const panel=response.querySelector('.chatActivity')
+        const open=panel.querySelector('details')?.open
+        panel.innerHTML=activity(t)
+        if(open&&panel.querySelector('details'))panel.querySelector('details').open=true
+        t.activityChanged=false
       }
       response.querySelector(':scope > .chatMarkdown').innerHTML=markdown(t.reply)
       if(follow)bottom(log)
@@ -172,13 +170,11 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
     const removed=new Map()
     for(const {photoId:id} of rows){
       if(!id||kept.has(id)||removed.has(id))continue
-      progress(t,{type:'status',stage:'photos'})
       try{removed.set(id,await photos.photo(id))}catch{throw Error('PHOTO')}
       signal.throwIfAborted()
     }
     signal.throwIfAborted()
     if(t!==running||date!==getDay()||!sameDay(getRecord(),date,rows))throw Error('STALE')
-    progress(t,{type:'status',stage:'saving'})
     const current=getRecord()
     const result=current===snapshot?next:applyChanges(current,date,rows,actions,photoId)
     if(!save(result))throw Error('LOCAL')
@@ -188,24 +184,19 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
   }
   async function send({text,image,meal,signal}){
     const rows=structuredClone(getRecord().entries.filter(e=>e.date===date))
-    if(rows.length>100)return 'This day has over 100 foods. Use the meal log to edit it.'
+    if(rows.length>100)return 'Chat supports up to 100 foods for a single day.'
     let context
     try{
       const goals=Object.fromEntries(Object.keys(defaults).map(k=>[k,getRecord().goals[k]]))
       context={day:date,today:localDay(),meal,entries:contextEntries(rows),history:history(),goals}
       if(!validateContext(context))throw Error()
     }catch{return 'Check the foods and date for this day before sending.'}
-    const started=Date.now()
-    const turn=running={text,image,reply:'',steps:['diary'],summary:'',started}
+    const turn=running={text,image,reply:'',summary:''}
     expanded=true
     turns.push(turn)
     draw()
     state(true)
     scrollToInput()
-    const timer=setInterval(()=>{
-      const clock=$('.responding .chatClock')
-      if(clock&&turn===running)clock.textContent=duration(elapsed(turn))
-    },1000)
     try{
       const response=await fetch('/api/chat',{method:'POST',cache:'no-store',redirect:'error',
         signal,headers:{'Content-Type':'application/json',Accept:'application/x-ndjson'},
@@ -224,7 +215,7 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
       turn.links=links(data.sources)
       if(!sameDay(getRecord(),date,rows))throw Error('STALE')
       if(data.actions.length)await commit(turn,rows,data.actions,signal)
-      turn.elapsed=Math.max(1,Math.round((Date.now()-started)/1000))
+      turn.complete=true
       checked(data.check,!!data.actions.length)
       // Bound the tab's memory, especially for photos. No persistent chat history.
       if(turns.length>24)turns.shift()
@@ -238,11 +229,10 @@ export function createChat({esc,getDay,getRecord,save,photos,links,notify,checke
       if(e.message==='INVALID')return 'I couldn’t verify the changes. Nothing was saved. Please rephrase your message.'
       return 'The reply was interrupted. Nothing changed. Try sending again.'
     }finally{
-      clearInterval(timer)
       cancelAnimationFrame(turn.frame)
       if(running===turn){
         running=null
-        if(!turn.elapsed)turns.pop()
+        if(!turn.complete)turns.pop()
         draw()
       }
     }

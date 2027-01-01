@@ -284,7 +284,7 @@ header separator. For estimates include portions, kcal, protein, soluble fiber a
 fat per food, plus other macros where useful. Match all numbers to the changes. Mention
 important assumptions. Omit confidence scores, HTML, URLs, internal refs and source IDs.
 The app displays this reply after applying the batch automatically. For edits describe
-what changed in the past tense. Do not request confirmation or offer a manual review.
+what changed in the past tense. Do not request confirmation or direct users to manual edits.
 
 Use only entries for the selected day ("day"). Goals are daily targets, except sat is an
 upper limit. Count unknown soluble fiber as unknown. Interpret relative dates using "today". For
@@ -305,6 +305,12 @@ For a clear request, return ONE complete batch of up to 30 actions. These are th
 - {"op":"add","meal":"Lunch","food":{...}} with a complete food object as defined above.
 - {"op":"update","ref":0,"changes":{"grams":180,"protein":22}} with only the fields to change.
 - {"op":"delete","ref":1} only for an explicitly requested removal.
+- {"op":"removePhoto","ref":0} only for an explicit request to remove a saved photo.
+An entry with hasPhoto:true has a saved image. You cannot see the contents of stored photos.
+Only the current message can include an image for inspection. A removePhoto action detaches
+the photo from that food and preserves all its nutritional values. Never delete a food to remove
+its photo. For an explicit request to remove a meal or day's shared photo, use removePhoto
+for each matching entry with hasPhoto:true. If the intended entries are ambiguous, ask which.
 Meal must be Breakfast, Lunch, Dinner or Snacks. Default to context.meal when unspecified.
 Use the exact zero-based numeric ref shown on a logged entry, once per batch. No invented refs.
 Combine changes to the same entry. Changes may contain meal and/or any food fields. Grams
@@ -451,11 +457,55 @@ function replyReader(write) {
   }
 }
 
-// Forward an explicit allowlist of public output. No provider event, reasoning
-// trace, web search arguments, or unvalidated operation is sent to the client.
+// The same public summary can be delivered as deltas, a completed part, an
+// output item and the final response. Emit only previously unseen text.
+function publicSummaries(emit) {
+  const items = new Map()
+  let remaining = 12_000, last
+  function append(id, outputIndex, index, value, delta = false) {
+    if (!remaining || typeof value !== 'string' || !value ||
+        !Number.isSafeInteger(index) || index < 0) return
+    const itemID = typeof id === 'string' && id ? id : undefined
+    const position = Number.isSafeInteger(outputIndex) && outputIndex >= 0 ? outputIndex : undefined
+    const key = itemID ?? position ?? 0
+    const item = items.get(key) ?? items.get(position) ?? new Map()
+    const section = item.get(index) ?? {text: '', high: '', done: false}
+    if (delta && section.done) return
+    if (!delta && !value.startsWith(section.text)) return
+    let text = delta ? section.high + value : value.slice(section.text.length)
+    if (!text) return
+    section.high = delta && /[\ud800-\udbff]$/.test(text) ? text.slice(-1) : ''
+    if (section.high) text = text.slice(0, -1)
+    if (invalidReply.test(text)) return
+    items.set(key, item)
+    if (position !== undefined) items.set(position, item)
+    item.set(index, section)
+    section.done = !delta
+    const prefix = last && last !== section ? '\n\n' : ''
+    if (remaining <= prefix.length) return
+    const clipped = text.length > remaining - prefix.length
+    text = text.slice(0, remaining - prefix.length).replace(/[\ud800-\udbff]$/, '')
+    remaining = clipped ? 0 : remaining - (prefix.length + text.length)
+    if (!text) return
+    section.text += text
+    last = section
+    emit({type: 'summary', text: prefix + text})
+  }
+  function item(value, position) {
+    if (value?.type !== 'reasoning' || !Array.isArray(value.summary)) return
+    for (const [index, part] of value.summary.entries()) {
+      if (part?.type === 'summary_text') append(value.id, position, index, part.text)
+    }
+  }
+  return {append, item}
+}
+
+// Forward only public output. Never send a raw provider event, reasoning
+// trace, web search arguments, or unvalidated operation to the client.
 function chatProgress(emit) {
-  let previous, current, read, preview = '', summarySize = 0, lastSummary
+  let previous, current, read, preview = '', searched = false
   const hidden = new Set()
+  const summaries = publicSummaries(emit)
   function stage(name) {
     if (previous === name) return
     previous = name
@@ -467,19 +517,31 @@ function chatProgress(emit) {
     if (type === 'response.output_item.added') {
       if (item?.type !== 'message' || item.phase === 'commentary' ||
           (item.role && item.role !== 'assistant')) hidden.add(id)
-      if (item?.type === 'web_search_call') stage('search')
-      if (item?.type === 'reasoning') stage('thinking')
+      if (item?.type === 'web_search_call' && item.status !== 'completed') stage('search')
+      if (item?.type === 'reasoning' && item.status !== 'completed') stage('thinking')
     }
     if (type === 'response.web_search_call.in_progress' || type === 'response.web_search_call.searching') stage('search')
     if (type === 'response.web_search_call.completed' ||
-        (type === 'response.output_item.done' && item?.type === 'web_search_call' && item.status === 'completed')) stage('reading')
-    if (type === 'response.reasoning_summary_text.delta' && typeof delta === 'string' && delta &&
-        !invalidReply.test(delta) && (summarySize += delta.length) <= 2000) {
-      stage('thinking')
-      const section = id + '/' + (event.summary_index ?? 0)
-      const prefix = lastSummary && lastSummary !== section ? '\n\n' : ''
-      emit({type: 'summary', text: prefix + delta})
-      lastSummary = section
+        (type === 'response.output_item.done' && item?.type === 'web_search_call' && item.status === 'completed')) {
+      searched = true
+      stage('reading')
+    }
+    if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_summary_text.done') {
+      const partial = type.endsWith('.delta')
+      if (partial && typeof delta === 'string' && delta && !invalidReply.test(delta)) stage('thinking')
+      summaries.append(event.item_id, event.output_index, event.summary_index ?? 0, partial ? delta : event.text, partial)
+    } else if (type === 'response.reasoning_summary_part.done' && event.part?.type === 'summary_text') {
+      summaries.append(event.item_id, event.output_index, event.summary_index ?? 0, event.part.text)
+    } else if (type === 'response.output_item.done') {
+      summaries.item(item, event.output_index)
+    } else if (type === 'response.completed' && Array.isArray(event.response?.output)) {
+      for (const [index, output] of event.response.output.entries()) {
+        summaries.item(output, index)
+        if (!searched && output?.type === 'web_search_call' && output.status === 'completed') {
+          searched = true
+          stage('reading')
+        }
+      }
     }
     if (type !== 'response.output_text.delta' || typeof delta !== 'string' ||
         hidden.has(id) || event.phase === 'commentary') return
@@ -494,7 +556,7 @@ function chatProgress(emit) {
     }
     read(delta)
   }
-  return {stage, observe, matches: reply => reply.startsWith(preview)}
+  return {observe, matches: reply => reply.startsWith(preview)}
 }
 
 // Both modes use one plan request with the same research and evidence requirements.
@@ -512,7 +574,6 @@ async function research(accessToken, content, prompt, fetcher, progress = null) 
   })
   const search = researchRecord()
   const raw = await readEstimate(body, 24_000, search, progress)
-  progress?.stage('checking')
   const result = parseResult(raw)
   return {result, model, reasoning: 'max', webSearch: true, sources: search.sources()}
 }

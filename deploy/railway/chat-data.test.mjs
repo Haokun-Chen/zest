@@ -14,12 +14,13 @@ const entries=[{...food,meal}]
 const context={day,today:'2027-01-01',meal,entries,history:[]}
 const add={op:'add',meal,food}
 const remove={op:'delete',ref:0}
+const unlink={op:'removePhoto',ref:0}
 const patch=(changes,ref=0)=>({op:'update',ref,changes})
 
-test('wire entries expose only selected portion totals with null intact and no IDs or photos',()=>{
+test('wire entries expose portion totals and only photo presence, never IDs or photo data',()=>{
   const item=row({photoId:randomUUID(),note:'private'})
   assert.deepEqual(contextEntries([item]),[
-    {name:'红豆沙',grams:250,meal,kcal:215,protein:7.5,sat:0.1,soluble:null,fiber:6.5,carbs:46,fat:0.5}
+    {name:'红豆沙',grams:250,meal,kcal:215,protein:7.5,sat:0.1,soluble:null,fiber:6.5,carbs:46,fat:0.5,hasPhoto:true}
   ])
   for(const food of foods){
     const wire=contextEntries([row({food,grams:food.grams})])
@@ -31,6 +32,7 @@ test('wire entries expose only selected portion totals with null intact and no I
 test('valid context is date scoped, bounded and excludes extra metadata or control roles',()=>{
   const message={role:'user',text:'a'.repeat(2000)}
   assert.ok(validateContext(context))
+  assert.ok(validateContext({...context,entries:[{...entries[0],hasPhoto:true}]}))
   assert.ok(validateContext({...context,goals:{...defaults}}))
   assert.equal(validateContext({...context,goals:{...defaults,note:'private'}}),false)
   assert.equal(validateContext({...context,goals:{...defaults,sat:null}}),false)
@@ -41,6 +43,7 @@ test('valid context is date scoped, bounded and excludes extra metadata or contr
   for(const change of [
     {day:'2026-02-29'},{day:'2027-01-02'},{today:'2027-01-1'},{meal:'Brunch'},
     {user:'private'},{entries:[{...entries[0],photoId:randomUUID()}]},{entries:Array(101).fill(entries[0])},
+    {entries:[{...entries[0],hasPhoto:false}]},{entries:[{...entries[0],hasPhoto:'yes'}]},
     {entries:[{...entries[0],kcal:NaN}]},{entries:[{...entries[0],grams:0}]},{entries:[null]},
     {history:Array(13).fill(message)},{history:[{...message,role:'system'}]},
     {history:[{...message,text:message.text+'!'}]},{history:[{...message,text:'  '}]},
@@ -58,6 +61,7 @@ test('reject invalid operations as a batch before making any changes',()=>{
     [{...remove,ref:-1}],[{...remove,ref:'0'}],[{...remove,ref:0.5}],[{...remove,ref:1}],
     [{...remove,id:target.id}],[remove,remove],[patch({meal:'Lunch'}),remove],
     [patch({})],[patch({date:day})],[patch({id:'other'})],[patch({photoId:randomUUID()})],
+    [unlink],[patch({hasPhoto:true})],[{...add,food:{...food,hasPhoto:true}}],
     [patch({grams:0})],[patch({grams:'10'})],[patch({protein:Infinity})],[patch({name:' '})],
     [patch({name:'<script>'})],[patch({name:'ab\u202ecc'})],[patch({meal:'Morning'})],
     [patch({kcal:99999})],[patch({protein:99})],[patch({kcal:null})],[patch({sat:5})],
@@ -78,7 +82,7 @@ test('a mixed batch maps original references, preserves existing IDs and uses on
   assert.deepEqual(plan[0],{op:'add',before:null,after:entries[0]})
   assert.deepEqual(plan[1],{op:'delete',before:contextEntries([deleted])[0],after:null})
   assert.deepEqual(plan[2].after,{
-    name:food.name,meal:'Dinner',grams:150,kcal:129,protein:4.5,sat:0.06,soluble:1.1,fiber:3.9,carbs:27.6,fat:0.3
+    name:food.name,meal:'Dinner',grams:150,kcal:129,protein:4.5,sat:0.06,soluble:1.1,fiber:3.9,carbs:27.6,fat:0.3,hasPhoto:true
   })
   const next=applyChanges(record,day,rows,actions,photoId)
   assert.deepEqual(record,before)
@@ -86,6 +90,7 @@ test('a mixed batch maps original references, preserves existing IDs and uses on
   assert.deepEqual(next.entries[0],other)
   assert.deepEqual(next.entries[2],untouched)
   assert.equal(next.entries[1].photoId,existing.photoId)
+  assert.equal(Object.hasOwn(next.entries[1].food,'hasPhoto'),false)
   assert.equal(next.entries[1].food.source,'chatgpt')
   assert.equal(next.entries[1].food.fdcId,undefined)
   assert.deepEqual(contextEntries([next.entries[1]])[0],plan[2].after)
@@ -95,7 +100,37 @@ test('a mixed batch maps original references, preserves existing IDs and uses on
     assert.equal(item.food.source,'chatgpt')
   }
   assert.notEqual(next.entries[3].id,next.entries[4].id)
-  assert.deepEqual(contextEntries(next.entries.slice(3)),[plan[0].after,plan[3].after])
+  assert.deepEqual(contextEntries(next.entries.slice(3)),[plan[0].after,plan[3].after].map(e=>({...e,hasPhoto:true})))
+})
+
+test('removePhoto unlinks just the selected reference, preserving identity, nutrition and other photo links',()=>{
+  const photoId=randomUUID(),original=row(),first={...original,photoId},second=row({photoId})
+  const other=row({date:'2026-12-30',photoId}),rows=[first,second],record=diary(other,...rows)
+  const selected=contextEntries(rows)
+  assert.ok(validateActions([unlink],selected))
+  assert.deepEqual(planChanges(rows,[unlink]),[{op:'removePhoto',before:selected[0],after:contextEntries([original])[0]}])
+  const next=applyChanges(record,day,rows,[unlink])
+  assert.deepEqual(next.entries,[other,original,second])
+  assert.equal(Object.hasOwn(next.entries[1],'photoId'),false)
+  assert.equal(record.entries[1].photoId,photoId)
+  assert.deepEqual(undoChanges(next,day,[original,second],rows),record)
+  const both=applyChanges(record,day,rows,[unlink,{...unlink,ref:1}])
+  assert.equal(both.entries[0].photoId,photoId)
+  assert.deepEqual(both.entries.slice(1).map(e=>e.photoId),[undefined,undefined])
+  const stale=diary(other,{...first,photoId:randomUUID()},second)
+  assert.throws(()=>applyChanges(stale,day,rows,[unlink]),/STALE/)
+})
+
+test('removePhoto rejects extra data, invalid references and conflicting changes in the same batch',()=>{
+  const target=row({photoId:randomUUID()}),rows=[target,row()],wire=contextEntries(rows)
+  for(const actions of [
+    [add,{...unlink,ref:1}],[{...unlink,ref:2}],[{...unlink,ref:'0'}],[{...unlink,photoId:target.photoId}],
+    [{...unlink,changes:{}}],[unlink,unlink],[remove,unlink],[unlink,patch({grams:80})],
+    [patch({hasPhoto:false})],[patch({photoId:null})]
+  ]){
+    assert.equal(validateActions(actions,wire),false)
+    assert.throws(()=>applyChanges(diary(...rows),day,rows,actions),/INVALID/)
+  }
 })
 
 test('portion-only and meal-only corrections preserve catalog facts and sparse edits preserve unknowns',()=>{
@@ -177,7 +212,7 @@ test('chat accepts plain JSON success and structured API errors',async()=>{
 
 test('streaming progress decodes UTF-8 and CRLF split at every byte, terminal data is returned only once',async()=>{
   const events=[
-    ...['model','thinking','search','reading','checking'].map(stage=>({type:'status',stage})),
+    ...['thinking','search','reading'].map(stage=>({type:'status',stage})),
     {type:'summary',text:'正在查找\n🔍'},{type:'delta',text:data.reply}
   ]
   const bytes=new TextEncoder().encode(events.map(line).join('')+JSON.stringify(terminal))
@@ -197,6 +232,7 @@ test('streaming progress decodes UTF-8 and CRLF split at every byte, terminal da
 test('a partial stream, malformed event, oversized reply or trailing events never commits changes',async()=>{
   const end=line(terminal),delta=line({type:'delta',text:'sample'})
   for(const body of [
+    ...['model','checking','diary','writing','saving','photos'].map(stage=>line({type:'status',stage})+end),
     '',delta,delta+end.slice(0,-4),delta+end+end,end+delta,end+'oops',
     line({type:'status',stage:'invalid'})+end,line({type:'tool',actions:[add]})+end,
     line({type:'delta',text:'sample',actions:[add]})+end,line({type:'done',data:null}),

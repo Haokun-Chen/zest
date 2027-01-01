@@ -2,7 +2,7 @@
 .compose{min-width:0;isolation:isolate}
 .compose:focus-within{box-shadow:0 0 0 1px #92ac96,0 3px 10px #203e200a}
 .compose:has(.chatWindow :focus){box-shadow:0 3px 9px #203e2010}
-.chatActions,.openChat,.chatTop,.chatReceipt,.chatSteps summary,.chatSteps li{display:flex;align-items:center}
+.chatActions,.openChat,.chatTop,.chatReceipt,.chatSteps summary{display:flex;align-items:center}
 .chatActions{gap:15px}
 .openChat{gap:6px;color:var(--green);font-size:.91rem;min-height:44px}
 .compose .estimate{padding:0;min-width:0;width:44px;height:44px;min-height:44px}
@@ -28,24 +28,19 @@
 .question p{white-space:pre-wrap;font-size:.97rem;background:#eaf1e4;padding:10px 15px;border-radius:20px 20px 5px 20px}
 .question img{max-width:156px;max-height:152px;border-radius:16px}
 .response{font-size:.985rem;line-height:1.55}
-.chatSteps{color:#63756b;--light:#68836c;font-size:.86rem}
-.chatSteps summary{gap:5px;list-style:none;min-height:37px;cursor:pointer;width:fit-content;font-weight:500}
+.chatActivity:empty{display:none}
+.chatActivity{margin:4px 0 8px;color:#556e60;font-size:.9rem}
+.chatSteps summary{gap:6px;list-style:none;min-height:36px;cursor:pointer;line-height:1.4;font-weight:500;width:fit-content;max-width:100%}
+.chatSteps summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .chatSteps summary::-webkit-details-marker{display:none}
 .chatSteps summary svg{transition:transform .18s}
 .chatSteps[open] summary svg{transform:rotate(90deg)}
-.chatClock{color:var(--muted);padding-left:3px;font-size:.8rem;font-variant-numeric:tabular-nums}
-.chatSteps .thinking{color:#46614e;font-size:.95rem}
-.thinking .stepName{animation:chatIn .2s ease-out}
-@supports (background-clip:text) or (-webkit-background-clip:text){
-  .thinking .stepName{background:linear-gradient(105deg,#3e5c4a 35%,#91aa95 49%,#3e5c4a 63%) 100% 0/250% 100%;
-    background-clip:text;-webkit-background-clip:text;color:transparent;animation:chatSweep 2s linear infinite,chatIn .23s ease-out}
-}
-.chatTrail{padding:0 0 10px;animation:chatIn .2s ease-out}
-.chatSteps ol{margin:3px 0;padding:0;list-style:none}
-.chatSteps li{position:relative;gap:10px;padding:5px 0;line-height:1.4}
-.chatSteps li:not(:last-child)::after{content:'';position:absolute;left:7px;width:1px;background:var(--line);height:14px;top:calc(50% + 8px)}
-.chatSteps li svg{color:var(--light)}
-.chatPulse{width:8px;height:8px;border-radius:50%;background:var(--green);margin:0 3px;animation:chatPulse 1.35s ease-in-out infinite}
+.chatSteps[open] summary span{display:none}
+.chatSteps[open] summary{width:100%;justify-content:flex-end}
+.chatSteps[open] .chatReason{animation:chatIn .18s ease-out}
+.streamSearch,.streamThinking{display:inline-flex;align-items:center;min-height:32px;color:var(--green)}
+.streamSearch svg{animation:chatPulse 1.25s ease-in-out infinite}
+.streamThinking::before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%;margin:0 9px;box-shadow:-9px 0 #779a7e,9px 0 #b3c6b6;animation:chatPulse 1.25s ease-in-out infinite}
 .chatMarkdown{min-width:0;overflow-wrap:anywhere}
 .chatMarkdown>*{margin:0}
 .chatMarkdown>*+*{margin-top:.7em}
@@ -64,7 +59,7 @@
 .chatTable th:first-child,.chatTable td:first-child{padding-left:0;min-width:88px}
 .chatTable th:last-child,.chatTable td:last-child{padding-right:1px}
 .chatTable td:not(:first-child){white-space:nowrap}
-.chatMarkdown.chatReason{margin-top:7px;padding-left:12px;border-left:2px solid var(--line)}
+.chatMarkdown.chatReason{margin:10px 0 12px;padding-left:12px;border-left:2px solid var(--line)}
 .responding>.chatMarkdown:not(:empty)>:last-child:not(.chatTable):not(pre)::after{
   display:inline-block;content:'';height:.57em;width:.57em;border-radius:50%;background:var(--green);
   vertical-align:.04em;margin-inline-start:5px;animation:chatPulse .93s ease-in-out infinite}
@@ -76,7 +71,6 @@
 .isChat #description{height:36px}
 @keyframes chatIn{from{opacity:.1;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 @keyframes chatPulse{50%{opacity:.42;transform:scale(.8)}}
-@keyframes chatSweep{from{background-position:100% 0}to{background-position:0 0}}
 @media(max-width:800px){
   .chatTop{margin-top:-6px}
   .chatScroll{max-height:clamp(170px,calc(100dvh - 438px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),58dvh)}
@@ -89,7 +83,3 @@
   .compose .tool{width:37px}
 }
 @media(max-width:340px){.chatReceipt{font-size:.78rem}.compose #description{height:50px}}
-@media(prefers-reduced-motion:reduce){.thinking .stepName{background:none;color:var(--green)}}
-.chatSteps summary{max-width:100%;flex-wrap:wrap}
-.stepPreview{display:-webkit-box;flex-basis:100%;width:100%;max-width:100%;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.4;color:var(--muted);font-size:.875rem;margin:0 0 6px}
-.chatSteps[open] .stepPreview{display:none}

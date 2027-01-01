@@ -5,6 +5,7 @@ import {dateOf,defaults,localDay,mealNames,metrics,validate} from './data.js'
 const nutrients=Object.keys(metrics)
 const foodFields=['name','grams',...nutrients]
 const entryFields=[...foodFields,'meal']
+const photographedFields=[...entryFields,'hasPhoto']
 const maxRows=100
 const invalid=()=>{throw Error('INVALID')}
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&
@@ -16,7 +17,8 @@ const fits=(v,max)=>Number.isFinite(v)&&v>=0&&v<=max
 const unsafe=/[<>\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff\ud800-\udfff]/u
 
 function entry(v){
-  return exact(v,entryFields)&&mealNames.includes(v.meal)&&typeof v.name==='string'&&
+  return (exact(v,entryFields)||(exact(v,photographedFields)&&v.hasPhoto===true))&&
+    mealNames.includes(v.meal)&&typeof v.name==='string'&&
     v.name.trim().length>0&&v.name.length<=160&&!unsafe.test(v.name)&&
     fits(v.grams,10000)&&v.grams>=0.01&&
     nutrients.every(k=>k==='soluble'&&v[k]===null||fits(v[k],100000))
@@ -41,8 +43,9 @@ function portion(food,grams){
 
 export function contextEntries(rows){
   if(!list(rows,maxRows))invalid()
-  return rows.map(({food,grams,meal})=>{
+  return rows.map(({food,grams,meal,photoId})=>{
     const value={...portion(food,grams),meal}
+    if(photoId)value.hasPhoto=true
     if(!entry(value))invalid()
     return value
   })
@@ -71,11 +74,16 @@ function plan(entries,actions){
       count--
       return {op,before,after:null}
     }
+    if(op==='removePhoto'&&exact(action,['op','ref'])&&before.hasPhoto){
+      const {hasPhoto,...after}=before
+      return {op,before,after}
+    }
     const {changes}=action
     if(op!=='update'||!exact(action,['op','ref','changes'])||!object(changes)||
        !Object.keys(changes).length||!Object.keys(changes).every(k=>entryFields.includes(k)))invalid()
     if(Object.hasOwn(changes,'grams')&&!fits(changes.grams,10000))invalid()
     const after={...portion(before,changes.grams??before.grams),meal:before.meal,...changes}
+    if(before.hasPhoto)after.hasPhoto=true
     if(!proposed(after))invalid()
     return {op,before,after}
   })
@@ -129,7 +137,12 @@ export function applyChanges(record,day,rows,actions,photoId=null){
   for(const [i,{op,after}] of changes.entries()){
     const action=actions[i],row=rows[action.ref]
     if(op==='delete'){replacements.set(row.id,null);continue}
-    const {meal,...food}=after
+    if(op==='removePhoto'){
+      const {photoId:removed,...entry}=row
+      replacements.set(row.id,entry)
+      continue
+    }
+    const {meal,hasPhoto,...food}=after
     const portionOnly=op==='update'&&Object.keys(action.changes).every(k=>k==='meal'||k==='grams')
     const values={meal,grams:food.grams,food:portionOnly?row.food:{...food,source:'chatgpt'}}
     if(op==='add'){
@@ -160,7 +173,7 @@ export function undoChanges(record,day,afterRows,beforeRows){
 
 // Streaming text is display-only. A single terminal object and a clean EOF
 // are required before the caller can validate any actions against its snapshot.
-const stages=['model','thinking','search','reading','checking']
+const stages=['thinking','search','reading']
 const incomplete=()=>{throw Error('INCOMPLETE')}
 function parseObject(text){
   let value

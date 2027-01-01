@@ -17,8 +17,8 @@ try{
  const raw=localStorage.getItem(storage)
  if(raw){const data=JSON.parse(raw);if(!validate(data))throw Error();record=data}
 }catch{corrupt=true}
-let page='diary',day=localDay(),lastToday=day,photo=null,text='',locked=false,whichMeal=null,request=null
-let review=[],reviewDate,reviewMeal,editing=null,editSnapshot='',reviewEvidence=null,reviewWarning='',toastTimer
+let page='diary',day=localDay(),lastToday=day,photo=null,text='',locked=false,request=null
+let toastTimer
 const names={diary:'Diary',trends:'Trends',goals:'Goals'}
 const navIcons={diary:'book-open',trends:'chart-no-axes-combined',goals:'target'}
 const symbols={protein:'dumbbell',soluble:'wheat',sat:'droplet',fiber:'sprout',kcal:'flame'}
@@ -56,8 +56,7 @@ function btn(action,icon,label,classes='round',extra='',size=21){
 }
 function show(p='diary',d=day,scroll=true){
  if(locked&&request)request.abort()
- if(day!==d){text='';photo=null;whichMeal=null;chat.reset()}
- if(!text&&!photo)whichMeal=null
+ if(day!==d){text='';photo=null;chat.reset()}
  page=p;day=d>localDay()?localDay():d
  $('#toast').classList.remove('show')
  if(modal.open)modal.close()
@@ -120,18 +119,26 @@ function composer(){
  <div class="status" role="status"></div>
  </section>`
 }
-function mealCards(rows){
+function mealCards(rows,opened=new Set()){
  return `<section class="meals">
- <div class="sectionHead"><h2>Meal log</h2><button class="textButton" data-do="manual">${I('pen-line',17)}Add manually</button></div>
+ <div class="sectionHead"><h2>Meal log</h2></div>
  <div class="mealList">
  ${mealNames.map((m,i)=>{
     const list=rows.filter(x=>x.meal===m),t=totals(list)
     return `<div class="meal card">
-    <button class="mealHead" data-do="add" data-i="${i}" aria-label="Add to ${m}">
+    <div class="mealHead">
     <span class="art art${i}"></span>
-    <span class="mealName"><strong>${m}</strong><span>${fmt(t.kcal,'kcal')} kcal${list.length?' · '+fmt(t.protein)+' g protein':''}</span></span>
-    <span class="addRound">${I('plus',21)}</span></button>
-    ${list.map(x=>`<button class="entry" data-do="edit" data-id="${x.id}"><span>${esc(x.food.name)}<small>${fmt(x.grams)} g · ${fmt(totals([x]).kcal,'kcal')} kcal${x.photoId?' '+I('image',15):''}</small></span>${I('pencil',16)}</button>`).join('')}
+    <div class="mealName"><h3>${m}</h3><span>${fmt(t.kcal,'kcal')} kcal${list.length?' · '+fmt(t.protein)+' g protein':''}</span></div>
+    </div>
+    ${list.map(x=>{
+     const amounts=totals([x])
+     return `<details class="foodDetails" data-id="${x.id}" ${opened.has(x.id)?'open':''}${x.photoId?' data-photo="'+x.photoId+'"':''}>
+     <summary class="entry"><span>${esc(x.food.name)}<small>${fmt(x.grams)} g · ${fmt(amounts.kcal,'kcal')} kcal${x.photoId?' '+I('image',15):''}</small></span>${I('chevron-down',16)}</summary>
+     ${nutrientTable(amounts)}
+     ${x.photoId?'<div class="shotView" role="status"></div>':''}
+     ${Number.isInteger(x.food.fdcId)?'<small>'+sourceInfo(x.food)+'</small>':''}
+    </details>`
+    }).join('')}
     </div>`
  }).join('')}</div></section>`
 }
@@ -144,20 +151,22 @@ function diary(){
  if(photo) $('.photoRow img').src=photo
  chat.draw()
 }
-// Keep the live composer, its selection and any open review or form intact.
+// Keep the live composer and expanded food details intact.
 function refreshDiary(){
  if(page==='diary'){
    const rows=todayEntries()
    $('.overview').outerHTML=summary(totals(rows))
-   $('.meals').outerHTML=mealCards(rows)
+   const opened=new Set([...root.querySelectorAll('.foodDetails[open]')].map(el=>el.dataset.id))
+   $('.meals').outerHTML=mealCards(rows,opened)
    if(locked)busy(true)
-   if(editing&&$('#savedPhoto')&&record.entries.find(x=>x.id===editing)?.photoId!==$('#savedPhoto').dataset.photo)$('#savedPhoto').remove()
  }else if(page==='trends')renderTrends(root,{...record,day,openDiary:d=>show('diary',d)})
  else if(page==='goals'&&!$('#goals')?.dataset.dirty&&!$('#goals')?.contains(document.activeElement))goals()
 }
-function nutrientTable(items){
- const t=totals(items)
- return `<div class="table">${Object.keys(metrics).map(k=>`<div><span>${metrics[k]}</span><span><b>${display(t,k)} ${unit(k)}</b></span></div>`).join('')}</div>${incomplete(t)}`
+function nutrientTable(t){
+ return `<div class="table">${Object.keys(metrics).map(k=>{
+   const amount=display(t,k)
+   return `<div><span>${metrics[k]}</span><b>${amount==='—'?'Unknown':amount+' '+unit(k)}</b></div>`
+ }).join('')}</div>`
 }
 function contributors(){
  const key=$('#byKey').value
@@ -191,9 +200,6 @@ function guessMeal(){
  const h=new Date().getHours()
  return h<11?'Breakfast':h<15?'Lunch':h<17?'Snacks':h<21?'Dinner':'Snacks'
 }
-function choices(sel){
- return mealNames.map(m=>`<option ${m===sel?'selected':''}>${m}</option>`).join('')
-}
 function status(msg,error=false){
  const el=$('.status')
  if(el){el.textContent=msg;el.classList.toggle('over',error)}
@@ -215,7 +221,7 @@ async function readPhoto(file){
  }catch{status('Couldn’t read this picture. Try taking a photo or choosing a JPEG.',true)}
  finally{URL.revokeObjectURL(url)}
 }
-// Citations belong to this review only. Never attach them to a saved food.
+// Citations belong to this reply only. Never attach them to a saved food.
 function estimateLinks(list){
  if(!Array.isArray(list))return ''
  const seen=new Set(),links=[]
@@ -244,69 +250,45 @@ function estimateFeatures(data){
  if(data.webSearch===true)features.push('Web search')
  return features.join(' · ')
 }
-function modelName(model,otherwise=model){
- return model==='gpt-6.3-astra'?'GPT-6.3 Astra':otherwise
-}
-function startReview(data,submittedPhoto,meal=null,warning=''){
- reviewEvidence={
-   photo:submittedPhoto,
-   method:modelName(data.model,data.method),
-   detail:estimateFeatures(data),
-   links:data.webSearch===true?estimateLinks(data.sources):''
- }
- editing=null;review=data.items;reviewDate=day;reviewMeal=meal||whichMeal||guessMeal();reviewWarning=warning
- reviewSheet()
+function modelName(model){
+ return model==='gpt-6.3-astra'?'GPT-6.3 Astra':model
 }
 function busy(active){
  locked=active
  $('.settings').disabled=active
  if(!$('.compose'))return
- for(const el of document.querySelectorAll('.compose button:not(.estimate),.compose textarea,.mealHead,.entry,[data-do="manual"],[data-do="all"]'))el.disabled=active
+ for(const el of document.querySelectorAll('.compose button:not(.estimate),.compose textarea,[data-do="all"]'))el.disabled=active
  chat.state(active)
 }
 async function estimate(){
  if(locked){request?.abort();return}
  if(!text.trim()&&!photo){chat.handle('openChat');$('#description').focus();return}
- if(text.length>700)return status('Use up to 700 characters for a meal description.',true)
+ if(text.length>700)return status('Use up to 700 characters per message.',true)
  const ctl=request=new AbortController(),timeout=setTimeout(()=>ctl.abort('timeout'),285000)
  busy(true);status('')
  $('#description').blur()
- let slow
  try{
    // Verify the server and plan before sharing a description or photo.
    await refreshPlan()
    if(ctl.signal.aborted)return
-   if(disconnecting||!plan?.connected){status('Your meal hasn’t been sent.');aiSettings(false);return}
-   if(plan.railwayHost){
-     if(corrupt)return status('Check your diary storage in Settings before sending.',true)
-     const field=$('#description')
-     field.value='';field.style.height=''
-     $('.photoRow').hidden=true
-     const error=await chat.send({text:text.trim(),image:photo,meal:mealFromText()||whichMeal||guessMeal(),signal:ctl.signal})
-     if(error){status(error,true);return}
-     text='';photo=null;whichMeal=null
+   if(plan&&!plan.needsUnlock&&(!plan.railwayHost||!plan.renewable)){
+     status('Chat needs your linked Railway service. Your message hasn’t been sent.',true)
      return
    }
-   status('ChatGPT is estimating foods and portions…')
-   slow=setTimeout(()=>status('Still estimating. A web lookup can take a few minutes. Keep Zest open or tap Cancel.'),15000)
-   const submittedPhoto=photo
-   const response=await sendJSON('/api/estimate',{text,image:submittedPhoto,provider:'plan'},ctl.signal)
-   const data=await response.json()
-   lastCheck=validCode(data.check)
-   // Keep one opaque lookup code separate from the diary and all exports.
-   if(plan?.privateHost&&lastCheck)try{localStorage.setItem(recentKey,lastCheck)}catch{}
-   const code=lastCheck?' Test code '+lastCheck:''
-   if(!response.ok){status((data.error||'Couldn’t complete the estimate.')+code,true);refreshPlan();return}
-   if(!data.model||!data.method?.startsWith('ChatGPT'))return status('Couldn’t verify the ChatGPT result.'+code,true)
-   if(!data.items?.length){status('No matching foods. Add portion details and try again.'+code,true);return}
-   status('')
-   startReview(data,submittedPhoto,mealFromText(),data.unknown?.length?'Couldn’t include '+data.unknown.join(', ')+'. Add missing foods before saving.':'')
+   if(disconnecting||!plan?.connected){status('Your message hasn’t been sent.');aiSettings(false);return}
+   if(corrupt)return status('Check your diary storage in Settings before sending.',true)
+   const field=$('#description')
+   field.value='';field.style.height=''
+   $('.photoRow').hidden=true
+   const error=await chat.send({text:text.trim(),image:photo,meal:mealFromText()||guessMeal(),signal:ctl.signal})
+   if(error){status(error,true);return}
+   text='';photo=null
  }catch(e){
    if(ctl.signal.reason==='timeout')status('The reply timed out. Nothing changed. Check your plan usage before retrying.',true)
    else if(ctl.signal.aborted)status('Stopped. Nothing changed.')
    else status('Couldn’t reach ChatGPT. Check your connection and try again.',true)
  }finally{
-    clearTimeout(timeout);clearTimeout(slow);request=null;busy(false)
+    clearTimeout(timeout);request=null;busy(false)
     if($('#description')){
       $('#description').value=text
       $('.photoRow').hidden=!photo
@@ -316,34 +298,11 @@ async function estimate(){
  }
 }
 
-// Build and review a meal without touching the diary until the save action.
-function reviewSheet(){
- const t=totals(review),evidence=reviewEvidence
- const savedId=editing&&record.entries.find(x=>x.id===editing)?.photoId
- sheet(editing?'Edit food':evidence?'Review estimate':'Review meal',`
- <div class="cols">
- <label>Meal<select id="mealType">${choices(reviewMeal)}</select></label>
- <label>Date<input type="date" id="mealDate" value="${reviewDate}" min="2000-01-01" max="${localDay()}"></label>
- </div>
- ${evidence?`<div class="note checkNote">
- <div class="estimateSummary">${evidence.photo?'<img alt="Meal to review" src="'+evidence.photo+'">':''}
- <div><strong>${esc(evidence.method)}</strong>${evidence.detail?`<small>${evidence.detail}</small>`:'<br>'}Check portions and add any missing oils or sauces.${testCode(lastCheck)}</div></div>
- ${evidence.links}${evidence.photo?'<small class="photoNotice">Logging this meal saves its photo to your private backup.</small>':''}</div>`:''}
- ${savedId?`<details id="savedPhoto" data-photo="${savedId}"><summary>${I('image',18)}Meal photo ${I('chevron-down',16)}</summary>
- <div class="shotView" role="status"></div><button class="textButton" data-do="deletePhoto">Remove photo</button></details>`:''}
- ${reviewWarning?`<p class="warn small">${esc(reviewWarning)}</p>`:''}
- <div class="reviewList">${review.map(({food:f,grams},i)=>`<div>
- <button class="revItem" data-do="adjust" data-i="${i}">
- <span><strong>${esc(f.name)}</strong><small>${fmt(grams)} g · ${fmt(grams*f.kcal/f.grams,'kcal')} kcal${f.source==='ai'?' · AI nutrients':''}</small></span>${I('pencil',17)}
- </button>${!editing?btn('drop','x','Remove '+esc(f.name),'plainIcon','data-i="'+i+'"',18):''}</div>`).join('')}</div>
- ${!editing?'<button data-do="moreManual" class="textButton">'+I('plus',18)+'Add food</button>':''}
- ${review.length?nutrientTable(review):'<p class="small">Add a food to continue.</p>'}
- <div class="sticky"><button class="wide primary" data-do="save" ${!review.length?'disabled':''}>${I('check',20)}${editing?'Save changes':'Log '+reviewMeal.toLowerCase()} · ${fmt(t.kcal,'kcal')} kcal</button></div>
- ${editing?'<button class="danger wide" data-do="delete">'+I('trash-2',18)+'Delete food</button>':''}`)
- $('#mealType').onchange=e=>{reviewMeal=e.target.value;reviewSheet()}
- $('#mealDate').onchange=e=>{if(e.target.value&&e.target.validity.valid)reviewDate=e.target.value;else e.target.value=reviewDate}
- if(savedId)$('#savedPhoto').ontoggle=e=>loadPhoto(e.currentTarget,savedId)
-}
+// Load a saved photo only when the matching food is expanded.
+root.addEventListener('toggle',event=>{
+ const box=event.target
+ if(box.matches('.foodDetails[data-photo]'))loadPhoto(box,box.dataset.photo)
+},true)
 async function loadPhoto(box,id){
  const view=box.querySelector('.shotView')
  if(!box.open||view.querySelector('img')||view.dataset.loading)return
@@ -359,114 +318,14 @@ async function loadPhoto(box,id){
    img.src=src
    view.replaceChildren(img)
  }catch{
-   if(box.isConnected)view.textContent='Photo unavailable. Check your connection or backup, then reopen the photo.'
+   if(box.isConnected)view.textContent='Photo unavailable. Check your connection or backup, then reopen this food.'
  }finally{delete view.dataset.loading}
-}
-function editIsCurrent(){
- if(!editing||JSON.stringify(record.entries.find(x=>x.id===editing))===editSnapshot)return true
- announce('This food changed elsewhere. Reopen it to see the latest entry.')
- return false
-}
-function removePhoto(){
- if(!editing||!editIsCurrent())return
- const id=$('#savedPhoto')?.dataset.photo
- if(!id)return
- const count=record.entries.filter(x=>x.photoId===id).length
- sheet('Remove meal photo?',`<p>This removes the shared photo from your private backup and ${count===1?'this entry':'all '+count+' linked entries'} when Zest syncs. The food and nutrient values stay in your diary.</p>
- <div class="split"><button class="secondary" data-do="review">Cancel</button><button class="danger" id="removeSavedPhoto">Remove photo</button></div>`)
- $('#removeSavedPhoto').onclick=()=>{
-   if(!editIsCurrent())return
-   const entries=record.entries.map(x=>{
-     if(x.photoId!==id)return x
-     const {photoId,...entry}=x
-     return entry
-   })
-   if(!update({...record,entries}))return
-   editSnapshot=JSON.stringify(entries.find(x=>x.id===editing))
-   refreshDiary();reviewSheet();announce('Photo removed')
- }
-}
-function saveReview(){
- if(!review.length||!$('#mealDate').reportValidity()||!editIsCurrent())return
- const submittedPhoto=!editing&&reviewEvidence?.photo
- const photoId=editing?record.entries.find(x=>x.id===editing)?.photoId:submittedPhoto?crypto.randomUUID():null
- const entries=record.entries.filter(x=>x.id!==editing)
- for(const {food,grams} of review){
-  entries.push({food,grams,id:editing||crypto.randomUUID(),date:reviewDate,meal:reviewMeal,...(photoId?{photoId}:{})})
- }
- if(!update({...record,entries}))return
- if(submittedPhoto)sync.queuePhoto(photoId,submittedPhoto)
- if(reviewEvidence){
-   text='';photo=null
-   if(lastCheck){testEvent(lastCheck,'saved');trendCheck=lastCheck}
- }
- whichMeal=null
- show('diary',reviewDate,false);announce(editing?'Changes saved':reviewMeal+' logged')
- if(reviewEvidence&&lastCheck)status('Test code '+lastCheck+' · Open Trends to see your updated totals.')
- reviewEvidence=null
-}
-function startManual(meal){
- editing=null;review=[];reviewMeal=meal||guessMeal();reviewDate=day;reviewEvidence=null;reviewWarning=''
- formFood()
 }
 function sourceInfo(f){
  const link=(url,name)=>`<a href="${url}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>`
- if(f.source==='ai'||f.source==='chatgpt')return (f.source==='chatgpt'?'ChatGPT':'AI')+' nutrient estimate. Check the package if available.'
- if(!Number.isInteger(f.fdcId))return 'Custom nutritional values'
  let source=link('https://fdc.nal.usda.gov/food-details/'+f.fdcId+'/nutrients','USDA FoodData Central')
  if(f.source!=='usda'&&Object.hasOwn(sources,f.source))source+=' · Soluble fiber from '+link(sources[f.source].url,sources[f.source].label)
  return source
-}
-let currentPortion
-function portion({food,grams},idx){
- currentPortion={food,grams,idx}
- const count=grams/food.grams
- sheet('Portion size',`<h3>${esc(food.name)}</h3><p class="small">1 serving = ${food.portion?esc(food.portion)+' · ':''}${fmt(food.grams)} g</p>
- <div class="cols"><label>Servings<input type="number" id="servings" inputmode="decimal" min="0.001" step="any" value="${Number(count.toFixed(3))}"></label><label>Grams<input type="number" id="mass" inputmode="decimal" required min="0.01" max="10000" step="any" value="${grams}"></label></div>
- <div class="portionShortcuts">${[.5,1,1.5,2].map(n=>`<button data-n="${n}">${n}×</button>`).join('')}</div>
- <div id="portionTable"></div>
- <p class="small">${sourceInfo(food)}</p>
- <button data-do="override" class="textButton">${I('pencil',16)}Edit nutritional values</button>
- <div class="sticky"><button class="primary wide" id="portionNext">Update portion</button></div>`,'review')
- const mass=$('#mass'),serv=$('#servings')
- const sync=()=>{
-  currentPortion.grams=Number(mass.value)
-  $('#portionTable').innerHTML=mass.validity.valid?nutrientTable([currentPortion]):'<p class="warn small">Enter a portion between 0.01 and 10,000 g.</p>'
- }
- mass.oninput=()=>{serv.value=Number((Number(mass.value)/food.grams).toFixed(3));sync()}
- serv.oninput=()=>{mass.value=Number((Number(serv.value)*food.grams).toFixed(3));sync()}
- for(const btn of document.querySelectorAll('[data-n]'))btn.onclick=()=>{serv.value=btn.dataset.n;serv.oninput()}
- sync()
- $('#portionNext').onclick=()=>{
-  if(mass.reportValidity()){put({food,grams:Number(mass.value)},idx)}
- }
-}
-function put(item,i){
- if(i<0)review.push(item)
- else review[i]=item
- reviewSheet()
-}
-function formFood(base=null,back=null){
- const t=base?totals([base]):{},idx=base?.idx??-1
- sheet('Custom food',`<form id="custom">
- <label>Food name<input required name="name" maxlength="100" placeholder="e.g. Protein shake" value="${esc(base?.food.name)}"></label>
- <p class="small">Enter values for the portion you ate. Leave soluble fiber blank if it isn’t listed.</p>
- <div class="cols">${['grams',...Object.keys(metrics)].map(k=>{
- const v=k==='grams'?base?.grams:k==='soluble'&&t.missing?null:t[k]
- return `<label>${k==='grams'?'Weight (g)':metrics[k]+' ('+unit(k)+')'}<input type="number" inputmode="decimal" step="any" min="${k==='grams'?0.01:0}" max="${k==='kcal'?100000:10000}" ${k==='soluble'?'placeholder="Unknown"':'required'} name="${k}" value="${v==null?'':Number(v.toFixed(2))}"></label>`
- }).join('')}</div><p class="small warn" role="alert"></p>
- <button class="primary wide">Review food</button></form>`,back??(review.length?'review':''))
- $('#custom').onsubmit=e=>{
-  e.preventDefault()
-  const form=new FormData(e.target)
-  const food={source:'manual',name:form.get('name').trim(),grams:Number(form.get('grams'))}
-  for(const k of Object.keys(metrics))food[k]=form.get(k)===''?null:Number(form.get(k))
-  const fail=s=>$('#custom [role=alert]').textContent=s
-  if(!food.name)return fail('Enter a food name.')
-  if(food.soluble>food.fiber||food.fiber>food.carbs)return fail('Soluble fiber is part of total fiber, which is part of carbohydrates. Check those three values.')
-  if(food.sat>food.fat)return fail('Saturated fat can’t exceed total fat.')
-  put({food,grams:food.grams},idx)
- }
 }
 function goals(){
  const guidance={
@@ -569,7 +428,7 @@ async function refreshPlan(){
      if(config?.provider!=='plan'||typeof config.connected!=='boolean')throw Error()
      if(disconnecting)return
      plan={connected:config.connected,expiresAt:config.expiresAt,check:validCode(config.check),
-       privateHost:['private','mac','railway'].includes(config.host),macHost:config.host==='mac',
+       privateHost:['private','mac','railway'].includes(config.host),
        railwayHost:config.host==='railway',renewable:config.renewable===true,renewedAt:config.renewedAt}
      if(plan.connected)disconnectMessage=''
    }catch{if(disconnecting)return;plan=null}
@@ -587,7 +446,7 @@ const checkSteps=new Map(Object.entries({
  PLAN_DISABLED:'Reconnect ChatGPT',INVALID_INPUT:'Check the meal input',PLAN_INELIGIBLE:'Plan unavailable',
  PLAN_LIMIT:'Plan limit reached',MODEL_UNAVAILABLE:'Model unavailable',NO_FOOD:'No foods found',
  SEARCH_UNAVAILABLE:'Web search unavailable',MAX_UNAVAILABLE:'Max reasoning unavailable',
- TEMPORARY:'Temporarily unavailable',UNKNOWN:'Estimate failed',BUSY:'Server busy',
+ TEMPORARY:'Temporarily unavailable',UNKNOWN:'Request failed',BUSY:'Server busy',
  INCOMPLETE:'Incomplete result',UNSUPPORTED:'Unsupported input',NETWORK:'Connection failed'
 }))
 async function showCheck(box,check){
@@ -621,28 +480,11 @@ async function showCheck(box,check){
    }catch{announce('Press and hold the test code to copy it.')}
  }
 }
-function setupSteps(privateHost){
- if(plan?.railwayHost)return `<ol class="connectSteps macSteps">
+function setupSteps(){
+ return `<ol class="connectSteps macSteps">
  <li><strong>Open Zest Link.app on your Mac</strong><span>Enter your private Zest code and confirm this server address.</span><span class="pairOrigin">${esc(location.origin)}</span></li>
  <li><strong>Sign in with ChatGPT</strong><span>Choose your Pro account and approve <b>Use your ChatGPT plan</b>.</span></li>
  <li><strong>Allow automatic renewal</strong><span>Approve access for your personal Railway server, then check the connection below. Your Mac can be off after setup.</span></li>
- </ol>`
- if(plan?.macHost)return `<ol class="connectSteps macSteps">
- <li><strong>Open Zest Connect on your Mac</strong><span>In Zest Connect.app, use the same login code as this diary and check the website address.</span><span class="pairOrigin">${esc(location.origin)}</span></li>
- <li><strong>Connect ChatGPT</strong><span>Choose your Pro account, check your allowance and approve <b>Use your ChatGPT plan</b> if offered.</span></li>
- <li><strong>Check the connection here</strong><span>Keep your Mac awake and online with Zest Connect running for estimates. Manual logging works without it.</span></li>
- </ol>`
- if(privateHost)return `<ol class="connectSteps macSteps">
- <li><strong>Open Zest Setup.app on your Mac</strong><span>Use the same private server as your iPhone diary.</span></li>
- <li><strong>Connect your ChatGPT plan</strong><span>Choose your Pro account. Approve <b>Use your ChatGPT plan</b> if offered, then finish setup on your Mac.</span></li>
- <li><strong>Return to Zest on your iPhone</strong><span>Check the connection below and try a meal.</span></li>
- </ol>`
- return `<p>Zest needs your ChatGPT plan for every estimate. Set it up on the Cloud computer running Zest.</p>
- <ol class="connectSteps">
- <li>Open <b>http://127.0.0.1:38165</b> in the Cloud desktop browser. This address works only there.</li>
- <li>Choose <strong>Continue with ChatGPT</strong>. Sign in to your Pro account and approve <strong>Use your ChatGPT plan</strong> if offered.</li>
- <li>Confirm your account and usage settings with the checkbox, then choose <strong>Enable Zest on my phone</strong>.</li>
- <li>Return here and check the connection. You can then estimate meals for up to an hour.</li>
  </ol>`
 }
 function railwayInfo(ready){
@@ -657,28 +499,29 @@ function renderPlan(lookup=false){
  const box=$('#provider')
  if(!box)return
  if(plan?.needsUnlock){
-   box.innerHTML=`<p>Enter your Zest login code to use chat again. You can still log meals manually on this device.</p>
+   box.innerHTML=`<p>Enter your Zest login code to use chat again.</p>
    ${text||photo?'<p class="small">Unlocking reloads the diary. Your unsaved meal description or photo will be cleared.</p>':''}
    <a class="primary wide unlockZest" href="/unlock">Unlock Zest</a>`
    return
  }
- const ready=plan?.connected,privateHost=plan?.privateHost,mac=plan?.macHost,railway=plan?.railwayHost
- const label=ready?'Using ChatGPT plan':railway?'Link your ChatGPT plan':mac?'Open Zest Connect on your Mac':privateHost?'Connect ChatGPT on your Mac':plan?'Connect ChatGPT on your Cloud desktop':
+ if(plan&&(!plan.railwayHost||!plan.renewable)){
+   box.innerHTML=`<p>Diary chat needs a Railway server linked with Zest Link. Your saved diary remains available here.</p>
+   <button data-do="refreshPlan" class="secondary wide">${I('rotate-ccw',17)}Check connection</button>
+   ${plan.connected?'<button data-do="disconnect" class="textButton wide">Disconnect ChatGPT</button>':''}`
+   return
+ }
+ const ready=plan?.connected,railway=plan?.railwayHost
+ const label=ready?'Using ChatGPT plan':railway?'Link your ChatGPT plan':
    plan===null?'Check ChatGPT connection':'Checking ChatGPT…'
- const until=ready&&!privateHost&&Number.isFinite(plan.expiresAt)?' until '+new Date(plan.expiresAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''
- const recent=privateHost?recentCode():''
- const setupCode=privateHost?(ready&&recent?'':plan.check):(ready&&lastCheck?lastCheck:plan?.check)
- const detail=railway?(ready?'Your Mac can be off.':'Set up once on your Mac.') :
-   mac?(ready?'Keep your Mac awake with Zest Connect running.':'Your ChatGPT sign-in stays on your Mac.'):
-   privateHost?(ready&&plan.renewable?'Your private server renews access automatically.':'Estimates use only your ChatGPT plan.'):''
- box.innerHTML=`<div class="note planNote ${privateHost?'privateNote':''}"><div><strong>${label}${until}</strong>${detail?'<small>'+detail+'</small>':''}${testCode(setupCode)}</div>${privateHost?'<img src="./zest.svg" alt="">':''}</div>
+ const recent=railway?recentCode():''
+ const setupCode=railway&&!(ready&&recent)?plan.check:''
+ const detail=railway?(ready?'Your Mac can be off.':'Set up once on your Mac.'):''
+ box.innerHTML=`<div class="note planNote ${railway?'privateNote':''}"><div><strong>${label}</strong>${detail?'<small>'+detail+'</small>':''}${testCode(setupCode)}</div>${railway?'<img src="./zest.svg" alt="">':''}</div>
  ${disconnectMessage?'<p class="small">'+esc(disconnectMessage)+'</p>':''}
- ${mac?'<p>Estimate sends the current meal through your private Railway service to your Mac, then to OpenAI. Estimates stop if your plan is unavailable.</p>':''}
  ${railway?railwayInfo(ready):''}
- ${ready&&!mac&&!railway?'<p>Tap Estimate to send the current description and photo to OpenAI. If your plan is unavailable, estimates stop.</p>':''}
  ${ready?'<button data-do="close" class="primary wide">Back to Zest</button>':
- `${plan?setupSteps(privateHost):'<p>Zest needs a connection to your server for estimates. You can still log meals manually while offline.</p>'}
- <button data-do="refreshPlan" class="${privateHost?'primary':'secondary'} wide">${I('rotate-ccw',17)}Check connection</button>`}
+ `${plan?setupSteps():'<p>Connect to your server to use chat. You can view saved meals offline.</p>'}
+ <button data-do="refreshPlan" class="${railway?'primary':'secondary'} wide">${I('rotate-ccw',17)}Check connection</button>`}
  <p class="small">Messages use your plan allowance. To avoid extra charges, turn off credit use for apps in ChatGPT. ${manageUsage}</p>
  ${recent?`<section id="recentCheck" aria-label="Recent request">
  <div class="split"><div><strong>Recent request</strong>${testCode(recent)}</div>
@@ -707,7 +550,7 @@ async function disconnect(button){
    clearTimeout(expiryTimer)
    lastCheck='';trendCheck=''
    if(plan?.privateHost)try{localStorage.removeItem(recentKey)}catch{}
-   plan={connected:false,privateHost:plan?.privateHost,macHost:plan?.macHost,railwayHost:plan?.railwayHost}
+   plan={connected:false,privateHost:plan?.privateHost,railwayHost:plan?.railwayHost,renewable:plan?.renewable}
    renderPlan()
  }catch{
    disconnectMessage='Couldn’t confirm disconnection. Check your ChatGPT security settings.'
@@ -737,7 +580,7 @@ async function restore(file){
 document.addEventListener('click',async ev=>{
  const button=ev.target.closest('[data-do]')
  if(!button)return
- const action=button.dataset.do,idx=Number(button.dataset.i)
+ const action=button.dataset.do
  if(['openChat','closeChat','clearChat','undoChat','chatIdea'].includes(action))return chat.handle(action,button)
  if(Object.hasOwn(names,action)){show(action);return}
  switch(action){
@@ -750,37 +593,6 @@ document.addEventListener('click',async ev=>{
   case 'capture':case 'library':case 'restore':$('#'+action).click();break
   case 'removePhoto':photo=null;$('.photoRow img').removeAttribute('src');$('.photoRow').hidden=true;break
   case 'estimate':estimate();break
-  case 'add':{
-    whichMeal=mealNames[idx]
-    sheet('Add to '+whichMeal.toLowerCase(),`<div class="options">
-    <button data-do="typeHere">${I('sparkles')}Describe a meal</button>
-    <button data-do="cameraHere">${I('camera')}Take a photo</button>
-    <button data-do="photoHere">${I('image')}Choose a photo</button>
-    <button data-do="customMeal">${I('pen-line')}Add manually</button>
-    </div>`);break
-  }
-  case 'cameraHere':case 'photoHere':case 'typeHere':
-    modal.close();$('.compose').scrollIntoView({block:'center'})
-    if(action==='typeHere')$('#description').focus()
-    else $(action==='cameraHere'?'#capture':'#library').click()
-    status('Adding to '+whichMeal.toLowerCase());break
-  case 'customMeal':case 'manual':startManual(whichMeal);break
-  case 'moreManual':formFood();break
-  case 'override':if($('#mass').reportValidity())formFood(currentPortion,'portion');break
-  case 'portion':portion(currentPortion,currentPortion.idx);break
-  case 'adjust':portion(review[idx],idx);break
-  case 'review':reviewSheet();break
-  case 'drop':review.splice(idx,1);reviewSheet();break
-  case 'edit':{
-    const row=record.entries.find(x=>x.id===button.dataset.id)
-    if(!row)return
-    editSnapshot=JSON.stringify(row)
-    editing=row.id;review=[{food:row.food,grams:row.grams}];reviewMeal=row.meal;reviewDate=row.date;reviewEvidence=null;reviewWarning='';reviewSheet();break
-  }
-  case 'save':saveReview();break
-  case 'deletePhoto':removePhoto();break
-  case 'delete':sheet('Delete food?',`<p>Remove ${esc(review[0].food.name)} from your diary?</p><div class="split"><button class="secondary" data-do="review">Cancel</button><button class="danger" data-do="confirmDelete">Delete</button></div>`);break
-  case 'confirmDelete':if(editIsCurrent()&&update({...record,entries:record.entries.filter(e=>e.id!==editing)})){show('diary',day,false);announce('Food deleted')}break
   case 'resetGoals':$('#goals').dataset.dirty='1';for(const k of Object.keys(defaults))$('#g-'+k).value=defaults[k];break
   case 'retrySync':
     button.disabled=true
@@ -796,7 +608,7 @@ document.addEventListener('click',async ev=>{
     break
   case 'disconnect':disconnect(button);break
   case 'install':sheet('Add to Home Screen',`<p>In Safari, check that Private backup has finished syncing. Tap Share, then Add to Home Screen. Turn on Open as Web App if shown and tap Add.</p><p>Open Zest from the new icon, unlock with your private code and wait for the backup to load before logging.</p><p class="small">Safari and the installed app may use separate storage. Check your entries in the app before clearing either copy.</p>`,'settings');break
-  case 'about':sheet('Nutrition sources',`<p>Amounts are estimates for typical foods. Check your labels, recipes and serving sizes. Soluble fiber is part of total fiber and often isn’t reported.</p><p class="small">Base values use USDA FoodData Central. Additional sources help estimate soluble fiber. Tap a food and edit its portion for the source.</p>
+  case 'about':sheet('Nutrition sources',`<p>Amounts are estimates for typical foods. Check your labels, recipes and serving sizes. Soluble fiber is part of total fiber and often isn’t reported.</p><p class="small">Open a food in your meal log to see its nutrients. Chat replies include source links when available. These references can help you check estimates.</p>
  <div class="options">${Object.values(sources).map(s=>`<a href="${s.url}" target="_blank" rel="noopener noreferrer">${esc(s.label)}</a>`).join('')}</div>
  <p class="small">AI may miss foods, serving sizes or ingredients. This diary can’t measure blood cholesterol or muscle gain.</p>`,'settings');break
  }

@@ -397,6 +397,26 @@ test('chat sends scoped history, preserves Markdown, and returns a validated bat
   result={reply:'Removed a food',actions:[batch[1]]}
   assert.equal((await post('/api/chat',{...input,text:''})).status,502)
 })
+test('explicit chat requests can detach photos while exposing only their presence to the plan',async t=>{
+  const input=chatInput()
+  input.text='Remove the photos from both pear entries.'
+  input.image=null
+  for(const row of input.context.entries)row.hasPhoto=true
+  const actions=[{op:'removePhoto',ref:0},{op:'removePhoto',ref:1}]
+  const {post,calls}=await linkedChat(t,()=>chatResponse({reply:'Removed the photos.',actions}))
+  const result=await post('/api/chat',input)
+  assert.equal(result.status,200)
+  assert.deepEqual(JSON.parse(result.body).actions,actions)
+  const [call]=calls
+  assert.match(call.instructions,/cannot see the contents of stored photos/)
+  assert.match(call.instructions,/removePhoto/)
+  assert.equal(call.input[0].content.length,2)
+  assert.ok(JSON.parse(call.input[0].content[0].text).entries.every(e=>e.hasPhoto===true))
+  const question=await post('/api/chat',{...input,text:'Do those pears have photos?'})
+  assert.equal(question.status,502)
+  delete input.context.entries[1].hasPhoto
+  assert.equal((await post('/api/chat',input)).status,502)
+})
 test('nutrition questions and photo questions cannot silently mutate the diary',async t=>{
   let actions=[]
   const {post,calls}=await linkedChat(t,()=>chatResponse({reply:'**1 g** per pear.',actions}))
@@ -485,10 +505,64 @@ test('stream sends only decoded public Markdown before completion, then a single
   assert.equal(last.data.reply,reply)
   assert.deepEqual(last.data.actions,batch)
   assert.equal(last.data.webSearch,true)
-  assert.deepEqual(events.filter(e=>e.type==='status').map(e=>e.stage),['model','thinking','search','reading','checking'])
+  assert.deepEqual(events.filter(e=>e.type==='status').map(e=>e.stage),['thinking','search','reading'])
   assert.deepEqual(events.filter(e=>e.type==='summary'),[{type:'summary',text:'Checking food data.'}])
   assert.equal(events.filter(e=>e.type==='delta').map(e=>e.text).join(''),reply)
   assert.doesNotMatch(JSON.stringify(events),/done|actions|update|delete|hidden|private example|credential|citation/)
+})
+test('chat delivers only provider activity and deduplicates public summaries across completion events',async t=>{
+  const raw=JSON.stringify({reply:'Done',actions:[]})
+  const a={item_id:'reason-1',output_index:0,summary_index:0}
+  const first={type:'summary_text',text:'Checking **fiber**.'}
+  const second={type:'summary_text',text:'红豆 🍵'}
+  const item={id:a.item_id,type:'reasoning',summary:[first,second],content:[{type:'reasoning_text',text:'hidden'}]}
+  const late={type:'reasoning',id:'reason-2',encrypted_content:'private',summary:[
+    {type:'reasoning_text',text:'private reasoning'}, {type:'summary_text',text:'Last summary.'}]}
+  const final=complete(raw)
+  final.response.output.unshift(item,late)
+  const feed=[
+    {type:'response.output_item.added',output_index:0,item:{type:'reasoning',id:a.item_id}},
+    {...a,type:'response.reasoning_summary_text.delta',delta:'Checking '},
+    {...a,type:'response.reasoning_summary_text.delta',delta:'**fiber**'},
+    {...a,type:'response.reasoning_summary_text.done',text:first.text},
+    {...a,type:'response.reasoning_summary_part.done',part:first},
+    {...a,type:'response.reasoning_summary_part.done',summary_index:1,part:second},
+    {type:'response.output_item.done',output_index:0,item},
+    {type:'response.reasoning_text.done',text:'hidden reasoning'},
+    {type:'response.reasoning_summary_part.done',part:{type:'reasoning_text',text:'hidden'}},
+    {type:'response.reasoning_summary_text.done',text:{value:'private'}},
+    {type:'response.reasoning_summary_text.done',text:'\u0000hidden'},
+    {type:'response.reasoning_summary_text.done',summary_index:{toString:false},text:'private'},
+    delta(raw),final
+  ]
+  const f=await linkedChat(t,()=>new Response(feed.map(sse).join('')))
+  const response=await streamChat(f)
+  const events=records(response.body)
+  assert.equal(events.at(-1).type,'done')
+  assert.deepEqual(events.filter(e=>e.type==='status').map(e=>e.stage),['thinking','reading'])
+  assert.equal(events.filter(e=>e.type==='summary').map(e=>e.text).join(''),first.text+'\n\n'+second.text+'\n\nLast summary.')
+  assert.doesNotMatch(response.body,/private|hidden|reason-1|reason-2|encrypted_content/)
+})
+test('no local activity events and only real completed searches when a stream skips intermediate events',async t=>{
+  const raw=JSON.stringify({reply:'Done',actions:[]})
+  let feed=[complete(raw)]
+  const f=await linkedChat(t,()=>new Response(feed.map(sse).join('')))
+  const output=records((await streamChat(f)).body)
+  assert.deepEqual(output.slice(0,-1),[{type:'status',stage:'reading'}])
+  assert.equal(output.at(-1).type,'done')
+  feed=[{type:'response.failed',response:{error:{message:'hidden'}}}]
+  const failed=records((await streamChat(f)).body)
+  assert.deepEqual(failed.map(e=>e.type),['error'])
+})
+test('summary is bounded independently of the reply and never ends on a split surrogate',async t=>{
+  const raw=JSON.stringify({reply:'Done',actions:[]})
+  const a={type:'response.reasoning_summary_text.delta',item_id:'reason-3',summary_index:0}
+  const feed=[{...a,delta:'a'.repeat(11999)+'🍵'},{...a,delta:'xx'},complete(raw)]
+  const f=await linkedChat(t,()=>new Response(feed.map(sse).join('')))
+  const events=records((await streamChat(f)).body)
+  assert.equal(events.at(-1).type,'done')
+  const summary=events.filter(e=>e.type==='summary').map(e=>e.text).join('')
+  assert.equal(summary,'a'.repeat(11999))
 })
 test('aborted, invalid, or contradictory streams cannot emit any actions or unsanitized upstream errors',async t=>{
   const raw=JSON.stringify({reply:'Hello',actions:batch})
