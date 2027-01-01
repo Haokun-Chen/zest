@@ -1,5 +1,6 @@
 // Owner-only Zest relay. One replica, one Mac, one meal in flight. No database.
-// Only the local companion implements OpenAI authentication or inference.
+// The optional one-shot Railway check is separate from the everyday Mac relay.
+import {createTest} from './direct.mjs'
 import http from 'node:http'
 import {createHash,createHmac,timingSafeEqual,randomBytes} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -50,11 +51,12 @@ function reply(res,status,data,extra={}){
 function deny(res,status=403){reply(res,status,{error:'Unavailable'})}
 function redirect(res,path,extra={}){reply(res,303,undefined,{Location:path,...extra})}
 
-export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,pollMs=24000,jobMs=79000}={}){
+export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,fetcher=fetch,pollMs=24000,jobMs=79000}={}){
   if(typeof domain!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}\.up\.railway\.app$/.test(domain)
     ||![ownerHash,macHash,sessionKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))
     ||new Set([ownerHash,macHash,sessionKey]).size!==3)throw Error('Check Zest configuration')
   const origin='https://'+domain
+  const direct=createTest({origin,ownerHash,hostID:directHostID,fetcher})
   const sign=t=>createHmac('sha256',sessionKey).update(origin+'|'+ownerHash+'|'+t).digest('base64url')
   function valid(req){
     const value=req.headers.cookie?.split(/;\s*/).find(c=>c.startsWith(keyName+'='))?.slice(keyName.length+1)
@@ -109,6 +111,13 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       // No browser credentials accepted here. The hashed verifier is distinct from the phone session.
       const auth=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)
       if(!auth||!equal(hash(auth[1]),macHash)||req.method!=='POST'||req.headers.origin!==undefined)return deny(res)
+      if(path.startsWith('/bridge/direct/')){
+        if(req.headers['content-type']!=='application/json')return deny(res,400)
+        const data=JSON.parse(await read(req,26000))
+        if(!object(data))return deny(res,400)
+        const [status,result]=await direct.admin(path.slice('/bridge/direct/'.length),data)
+        return reply(res,status,result)
+      }
       if(path==='/bridge/verify')return reply(res,200,{paired:true})
       if(path==='/bridge/wait'){
         if(job||listener)return deny(res,409)
@@ -124,17 +133,29 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       }
       return deny(res,404)
     }
-    if(path==='/unlock'){
+    if(path==='/direct'){
+      if(!valid(req))return get?redirect(res,'/unlock/direct'):deny(res,401)
+      if(get)return res.writeHead(200,{...headers,'Content-Type':mime['.html']}).end(direct.status())
+      if(req.method!=='POST'||req.headers.origin!==origin||
+        !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
+      const form=new URLSearchParams(await read(req,128))
+      if(form.size!==1||!form.has('nonce'))return deny(res,400)
+      await direct.run(form.get('nonce'))
+      return redirect(res,'/direct')
+    }
+    if(path==='/unlock'||path==='/unlock/direct'){
       if(get){
-        const html=await readFile(new URL('./unlock.html',import.meta.url))
+        let html=await readFile(new URL('./unlock.html',import.meta.url),'utf8')
+        if(path==='/unlock/direct')html=html.replace('action="/unlock"','action="/unlock/direct"')
+          .replace('Open your diary','Unlock the Railway test').replace('Open Zest</button>','Continue to the test</button>')
         return res.writeHead(200,{...headers,'Content-Type':mime['.html']}).end(html)
       }
       if(req.method!=='POST'||req.headers.origin!==origin||
         !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
       const input=new URLSearchParams(await read(req,512)).get('code')?.trim()||''
-      if(!/^[\w-]{32}$/.test(input)||!equal(hash(input),ownerHash))return redirect(res,'/unlock#retry')
+      if(!/^[\w-]{32}$/.test(input)||!equal(hash(input),ownerHash))return redirect(res,path+'#retry')
       const expiry=Date.now()+ttl
-      return redirect(res,'/',{'Set-Cookie':keyName+'='+expiry+'.'+sign(expiry)+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+ttl/1000})
+      return redirect(res,path==='/unlock/direct'?'/direct':'/',{'Set-Cookie':keyName+'='+expiry+'.'+sign(expiry)+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+ttl/1000})
     }
     if(path.startsWith('/api/')){
       if(!valid(req))return deny(res,401)
@@ -181,6 +202,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   })
   await new Promise((resolve,reject)=>server.once('error',reject).listen(port,host,resolve))
   return {port:server.address().port,async close(){
+    direct.close()
     if(listener){clearTimeout(listener.timer);reply(listener.res,503);listener=null}
     finish({error:'NETWORK'})
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
@@ -189,7 +211,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   try{
     const app=await start({host:'0.0.0.0',port:Number(process.env.PORT||3000),
-      domain:process.env.ZEST_DOMAIN,ownerHash:process.env.ZEST_OWNER_HASH,
+      domain:process.env.ZEST_DOMAIN,directHostID:process.env.ZEST_DIRECT_HOST_ID,ownerHash:process.env.ZEST_OWNER_HASH,
       macHash:process.env.ZEST_MAC_HASH,sessionKey:process.env.ZEST_SESSION_KEY})
     console.log('Zest is ready')
     for(const event of ['SIGINT','SIGTERM'])process.once(event,()=>app.close())

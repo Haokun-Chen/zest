@@ -8,10 +8,10 @@ import {serveRelay,verifyPair} from '../../plan-check/mac/relay.mjs'
 
 const domain='example.up.railway.app', origin='https://'+domain
 const hash=(s,fmt='hex')=>createHash('sha256').update(s).digest(fmt)
-async function fixture(t){
+async function fixture(t,options={}){
   const code=randomBytes(24).toString('base64url')
   const app=await start({domain,ownerHash:hash(code),macHash:hash(hash('zest-connector:'+code,'base64url')),
-    sessionKey:randomBytes(32).toString('hex'),pollMs:800,jobMs:1200})
+    sessionKey:randomBytes(32).toString('hex'),pollMs:800,jobMs:1200,...options})
   t.after(()=>app.close())
   function request(path,{headers={},body,method='GET',signal}={}){
     return new Promise((ok,err)=>{
@@ -97,4 +97,81 @@ test('paired Mac alone calls OpenAI, tests image, diary events, disconnection an
   assert.equal(session,null)
   assert.equal(calls,1)
   await link.stop()
+})
+
+import {transportFor} from '../../plan-check/mac/direct-transport.mjs'
+import {createTest} from './direct.mjs'
+import {randomUUID} from 'node:crypto'
+const directHostID='urn:uuid:'+randomUUID()
+test('iPhone runs one direct sample with the ordinary relay offline, no renewal credentials or browser tokens',async t=>{
+  const token='synthetic-test-only',hits=[]
+  const remote=async(url,opts)=>{
+    assert.equal(opts.redirect,'error')
+    if(!opts.headers.Authorization)return Response.json({},{status:401})
+    assert.equal(opts.headers.Authorization,'Bearer '+token)
+    hits.push(new URL(url).pathname)
+    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'}]})
+    assert.match(opts.body,/oats/)
+    const text=JSON.stringify({kcal:250,protein_g:8,saturated_fat_g:1,soluble_fiber_g:null})
+    const e={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}}
+    await pause(15)
+    return new Response('data: '+JSON.stringify(e)+'\n\n')
+  }
+  const {request,get,post,code,fetcher,cookie}=await fixture(t,{directHostID,fetcher:remote})
+  assert.equal((await request('/direct')).headers.location,'/unlock/direct')
+  assert.match((await request('/unlock/direct')).body,/action="\/unlock\/direct"/)
+  assert.equal((await request('/unlock/direct',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:'code='+code})).headers.location,'/direct')
+  assert.equal((await post('/bridge/direct/arm',{})).status,403)
+  const sent=[]
+  const mac=transportFor(origin,(url,opts)=>{sent.push(opts.body);return fetcher(url,opts)})
+  const grant={access:token,refresh:'MUST_NEVER_SEND',subject:'NEVER_SEND',expiresAt:Date.now()+3500000}
+  assert.equal(await mac.check('A'.repeat(32)),false)
+  assert.equal(await mac.check(code),true)
+  const armed=await mac.arm(code,grant)
+  assert.ok(armed.until<=Date.now()+600000)
+  assert.doesNotMatch(JSON.stringify(sent),/NEVER_SEND|refresh|subject/)
+  assert.equal(JSON.parse((await get('/api/models')).body).connected,false)
+  const screen=await get('/direct')
+  assert.equal(screen.status,200)
+  assert.doesNotMatch(screen.body,/synthetic-test|Bearer|refresh_token/)
+  const nonce=screen.body.match(/name="nonce" value="([\w-]+)"/)[1]
+  const run=(key=nonce,from=origin)=>request('/direct',{method:'POST',headers:{cookie,origin:from,
+    'content-type':'application/x-www-form-urlencoded'},body:'nonce='+key})
+  assert.equal((await run(nonce,'https://evil.invalid')).status,403)
+  await run('other')
+  assert.deepEqual(hits,[])
+  await Promise.all([run(),run()])
+  await run()
+  assert.deepEqual(hits,['/v1/models','/v1/responses'])
+  const result=(await get('/direct')).body
+  assert.match(result,/250 kcal/)
+  assert.doesNotMatch(result,/synthetic-test|Bearer|refresh_token/)
+  assert.equal(await mac.clear(code,armed.id),true)
+})
+test('direct test refuses replay, renewal secrets, expired access and an unverified service',async()=>{
+  let when=Date.now()
+  const code=randomBytes(24).toString('base64url')
+  const service=createTest({origin,ownerHash:hash(code),hostID:directHostID,now:()=>when,
+    fetcher:async()=>Response.json({},{status:401})})
+  const access={access:'one-shot',expiresAt:when+3555000}
+  const issue=async()=>(await service.admin('ticket',{nonce:code}))[1].ticket
+  const one=await issue()
+  assert.equal((await service.admin('arm',{ticket:one,...access,refresh:'never'}))[0],400)
+  assert.equal((await service.admin('arm',{ticket:one,...access}))[0],409)
+  const late=await issue()
+  when+=31000
+  assert.equal((await service.admin('arm',{ticket:late,...access}))[0],409)
+  const [ok,armed]=await service.admin('arm',{ticket:await issue(),...access})
+  assert.equal(ok,200)
+  assert.equal((await service.admin('ticket',{nonce:code}))[0],409)
+  when=armed.until+1
+  assert.doesNotMatch(service.status(),/name="nonce"/)
+  assert.equal((await service.admin('arm',{ticket:await issue(),...access,expiresAt:when}))[0],400)
+  const second=await service.admin('arm',{ticket:await issue(),...access})
+  await service.admin('clear',{id:second[1].id})
+  assert.doesNotMatch(service.status(),/name="nonce"/)
+  const bad=transportFor(origin,async()=>Response.json({ready:true,hostID:directHostID,proof:'a'.repeat(43)}))
+  assert.equal(await bad.check(code),false)
+  await assert.rejects(bad.arm(code,access))
+  service.close()
 })

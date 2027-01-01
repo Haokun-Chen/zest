@@ -5,3 +5,6 @@
 !deploy/railway/
 !deploy/railway/server.mjs
 !deploy/railway/unlock.html
+!deploy/railway/direct.mjs
+!plan-check/
+!plan-check/meal.mjs
