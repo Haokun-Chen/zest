@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f8f7ef">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zest">
+<meta name="robots" content="noindex,nofollow">
+<title>Open Zest</title>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/zest.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f7ef;color:#173f34;font:16px/1.5 system-ui;min-height:100svh;display:grid;place-items:center}
+main{width:min(91%,430px);background:#fff;border-radius:30px;border:1px solid #d8e4da;padding:clamp(23px,6vw,36px);margin:30px auto}
+header{display:flex;align-items:center;gap:10px;font:bold 34px Georgia;letter-spacing:-.04em}
+i{width:29px;height:27px;background:#e7b13a;border-radius:70% 25% 70% 25%;transform:rotate(12deg)}
+h1{font:normal 32px/1.1 Georgia;letter-spacing:-.025em;margin:32px 0 12px}
+p{margin:0 0 24px;color:#506659}
+label,button{font-weight:600}input,button{font:inherit;padding:14px 16px;border-radius:15px;width:100%;margin:7px 0 14px;display:block}
+input{border:1px solid #a9bdae;color:#143d32;background:#fafbf7}
+button{background:#173f34;color:white;font-weight:600;border:0;cursor:pointer}
+button:hover{background:#245645}small{display:block;margin-top:22px;color:#52685e}
+#retry{display:none;color:#853319}#retry:target{display:block}
+</style>
+</head>
+<body><main><header><i></i>Zest</header>
+<h1>Open your diary</h1>
+<p>Enter your private Zest code to use this device. Your meals stay in this browser.</p>
+<form method="post" action="/unlock">
+<label for="code">Zest code</label>
+<input type="password" name="code" id="code" required autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="64">
+<p id="retry" role="alert">That code didn’t match. Copy the full code and try again.</p>
+<button>Open Zest</button></form>
+<small>On iPhone, use Safari’s Share menu to add Zest to your Home Screen. Open the icon before logging your first meal.</small>
+</main></body>
+</html>

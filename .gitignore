@@ -1,0 +1,10 @@
+.env*
+*.log
+*.zip
+*.key
+*.pem
+*private-code*
+.runtime/
+.zest-plan/
+.DS_Store
+node_modules/

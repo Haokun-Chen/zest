@@ -1,0 +1,197 @@
+// Owner-only Zest relay. One replica, one Mac, one meal in flight. No database.
+// Only the local companion implements OpenAI authentication or inference.
+import http from 'node:http'
+import {createHash,createHmac,timingSafeEqual,randomBytes} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
+import {extname} from 'node:path'
+import {pathToFileURL} from 'node:url'
+
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
+  '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png',
+  '.woff2':'font/woff2','.webmanifest':'application/manifest+json','.txt':'text/plain'}
+const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin',
+  'Strict-Transport-Security':'max-age=31536000',
+  'Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+  'Permissions-Policy':'geolocation=(), microphone=()'}
+const shell=new Set(['index.html','app.js','data.js','foods.js','icons.js','trends.js','sw.js',
+  'styles.css','trends.css','dm-sans.woff2','fraunces.woff2','citrus.png','illustrations.png'])
+const icons=new Set(['manifest.webmanifest','apple-touch-icon.png','icon-192.png','icon-512.png','zest.svg'])
+const hour=3600000, ttl=90*24*hour, keyName='__Host-zest'
+const hash=s=>createHash('sha256').update(s).digest('hex')
+const equal=(a,b)=>Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
+const random=()=>randomBytes(24).toString('base64url')
+const code=()=>randomBytes(4).toString('hex').toUpperCase()
+const errors=new Map(Object.entries({
+  INVALID_INPUT:[400,'Try a shorter description or choose a different photo.'],
+  PLAN_DISABLED:[403,'Open Zest Connect on your Mac to connect your ChatGPT plan.'],
+  PLAN_INELIGIBLE:[403,'This account cannot use the ChatGPT plan connection.'],
+  PLAN_LIMIT:[429,'ChatGPT usage limit reached. Check usage in ChatGPT.'],
+  MODEL_UNAVAILABLE:[422,'No compatible GPT model was available for this meal.'],
+  TEMPORARY:[503,'ChatGPT is temporarily unavailable. Try later.'],
+  INCOMPLETE:[502,'ChatGPT could not finish the estimate. Usage may still count.'],
+  NETWORK:[502,'Check that your Mac is awake with Zest Connect running.'],
+  UNSUPPORTED:[422,'Your ChatGPT plan did not support this request.'],
+  BUSY:[429,'An estimate is still in progress. Please wait.'],
+  UNKNOWN:[502,'Unable to finish your estimate.']
+}))
+async function read(req,max){
+  if(Number(req.headers['content-length'])>max)throw Error()
+  let n=0
+  const parts=[]
+  for await(const part of req){if((n+=part.length)>max)throw Error();parts.push(part)}
+  return Buffer.concat(parts).toString()
+}
+function object(value){return !!value && typeof value==='object'&&!Array.isArray(value)}
+function reply(res,status,data,extra={}){
+  if(res.destroyed||res.writableEnded)return
+  res.writeHead(status,{...headers,'Content-Type':'application/json',...extra})
+  res.end(data===undefined?undefined:JSON.stringify(data))
+}
+function deny(res,status=403){reply(res,status,{error:'Unavailable'})}
+function redirect(res,path,extra={}){reply(res,303,undefined,{Location:path,...extra})}
+
+export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,pollMs=24000,jobMs=79000}={}){
+  if(typeof domain!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}\.up\.railway\.app$/.test(domain)
+    ||![ownerHash,macHash,sessionKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))
+    ||new Set([ownerHash,macHash,sessionKey]).size!==3)throw Error('Check Zest configuration')
+  const origin='https://'+domain
+  const sign=t=>createHmac('sha256',sessionKey).update(origin+'|'+ownerHash+'|'+t).digest('base64url')
+  function valid(req){
+    const value=req.headers.cookie?.split(/;\s*/).find(c=>c.startsWith(keyName+'='))?.slice(keyName.length+1)
+    if(!value||!/^\d{13}\.[\w-]{43}$/.test(value))return false
+    const [t,mac]=value.split('.')
+    return Number(t)>Date.now()&&equal(mac,sign(t))
+  }
+  let listener=null,job=null
+  const diagnostics=new Map(),boot=code()
+  function prune(){
+    for(const [k,row] of diagnostics)if(Date.now()-row.at>24*hour||diagnostics.size>50)diagnostics.delete(k)
+  }
+  function finish(data){
+    const current=job
+    if(!current)return
+    clearTimeout(job.timer);job=null
+    const {res,record}=current
+    if(!record){
+      return data?.disconnected===true ? reply(res,200,{connected:false,revoked:data.revoked===true}) : deny(res,503)
+    }
+    record.ms=Date.now()-record.at
+    if(data?.ok===true&&Array.isArray(data.items)&&data.items.length<=12&&
+      typeof data.model==='string'&&/^gpt-[\w.-]{1,96}$/.test(data.model)){
+      record.model=data.model
+      record.steps.push(data.items.length?'PLAN_COMPLETED':'NO_FOOD')
+      reply(res,200,{check:record.check,model:data.model,items:data.items,unknown:[],method:'ChatGPT · '+data.model})
+    }else{
+      const reason=errors.has(data?.error)?data.error:'UNKNOWN'
+      const [status,error]=errors.get(reason)
+      record.steps.push(reason)
+      reply(res,status,{check:record.check,error})
+    }
+  }
+  function dispatch(res,meal){
+    if(job)return reply(res,429,{error:errors.get('BUSY')[1]})
+    if(!listener)return reply(res,503,{error:errors.get('NETWORK')[1]})
+    const worker=listener;listener=null;clearTimeout(worker.timer)
+    let record
+    if(meal){
+      record={at:Date.now(),check:code(),steps:['PLAN_REQUEST']}
+      diagnostics.set(record.check,record);prune()
+    }
+    job={res,id:random(),record,timer:setTimeout(()=>finish({error:'NETWORK'}),jobMs)}
+    reply(worker.res,200,meal?{id:job.id,action:'estimate',text:meal.text,image:meal.image}:{id:job.id,action:'disconnect'})
+  }
+  async function handle(req,res){
+    const path=req.url,get=req.method==='GET'||req.method==='HEAD'
+    if(get&&path==='/healthz')return reply(res,200,{ok:true})
+    if(req.headers.host!==domain || (req.headers.origin!==undefined&&req.headers.origin!==origin)||
+       !/^\/(?!\/)/.test(path))return deny(res)
+    if(path.startsWith('/bridge/')){
+      // No browser credentials accepted here. The hashed verifier is distinct from the phone session.
+      const auth=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)
+      if(!auth||!equal(hash(auth[1]),macHash)||req.method!=='POST'||req.headers.origin!==undefined)return deny(res)
+      if(path==='/bridge/verify')return reply(res,200,{paired:true})
+      if(path==='/bridge/wait'){
+        if(job||listener)return deny(res,409)
+        const drop=()=>{if(listener?.res===res){clearTimeout(listener.timer);listener=null}}
+        listener={res,timer:setTimeout(()=>{drop();reply(res,204)},pollMs)}
+        res.once('close',drop)
+        return
+      }
+      if(path==='/bridge/result'){
+        const data=JSON.parse(await read(req,48000))
+        if(!job||!object(data)||data.id!==job.id)return deny(res,409)
+        finish(data);return reply(res,204)
+      }
+      return deny(res,404)
+    }
+    if(path==='/unlock'){
+      if(get){
+        const html=await readFile(new URL('./unlock.html',import.meta.url))
+        return res.writeHead(200,{...headers,'Content-Type':mime['.html']}).end(html)
+      }
+      if(req.method!=='POST'||req.headers.origin!==origin||
+        !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
+      const input=new URLSearchParams(await read(req,512)).get('code')?.trim()||''
+      if(!/^[\w-]{32}$/.test(input)||!equal(hash(input),ownerHash))return redirect(res,'/unlock#retry')
+      const expiry=Date.now()+ttl
+      return redirect(res,'/',{'Set-Cookie':keyName+'='+expiry+'.'+sign(expiry)+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+ttl/1000})
+    }
+    if(path.startsWith('/api/')){
+      if(!valid(req))return deny(res,401)
+      if(['cross-site','same-site'].includes(req.headers['sec-fetch-site']))return deny(res)
+      if(get&&path==='/api/models')return reply(res,200,{provider:'plan',host:'mac',renewable:true,
+        connected:!!listener||!!job,check:boot})
+      if(get&&/^\/api\/check\/[0-9A-F]{8}$/.test(path)){
+        prune()
+        const record=diagnostics.get(path.slice(-8))
+        if(!record)return deny(res,404)
+        const {at,...safe}=record
+        return reply(res,200,safe)
+      }
+      if(req.method!=='POST'||req.headers.origin!==origin||
+        !/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return deny(res)
+      const data=JSON.parse(await read(req,path==='/api/estimate'?1810000:128))
+      if(!object(data))return deny(res,400)
+      if(path==='/api/disconnect'&&!Object.keys(data).length)return dispatch(res,null)
+      if(path==='/api/test-event'){
+        const record=diagnostics.get(data.check)
+        const event=data.step==='saved'?'SAVED':data.step==='trend'?'TRENDS':''
+        if(!record?.steps.includes('PLAN_COMPLETED')||!event)return deny(res,400)
+        if(!record.steps.includes(event))record.steps.push(event)
+        return reply(res,200,{ok:true})
+      }
+      if(path!=='/api/estimate')return deny(res,404)
+      if(data.provider!=='plan'||typeof data.text!=='string'||data.text.length>700||
+         !(data.text.trim()||data.image)||Object.keys(data).some(k=>!['text','provider','image'].includes(k))||
+         (data.image!=null&&(typeof data.image!=='string'||data.image.length>1800000||
+         !data.image.startsWith('data:image/jpeg;base64,'))))return deny(res,400)
+      return dispatch(res,data)
+    }
+    if(!get)return deny(res,405)
+    const name=path.split('?')[0].slice(1)||'index.html'
+    if(!icons.has(name)){
+      if(!shell.has(name))return deny(res,404)
+      if(!valid(req))return name==='index.html'?redirect(res,'/unlock'):deny(res,401)
+    }
+    const body=await readFile(new URL('../../public/'+name,import.meta.url))
+    res.writeHead(200,{...headers,'Content-Type':mime[extname(name)],'Cache-Control':'private, no-cache'}).end(body)
+  }
+  const server=http.createServer({headersTimeout:10000,requestTimeout:25000},(req,res)=>{
+    handle(req,res).catch(()=>{if(!res.headersSent)deny(res,400);else res.end()})
+  })
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(port,host,resolve))
+  return {port:server.address().port,async close(){
+    if(listener){clearTimeout(listener.timer);reply(listener.res,503);listener=null}
+    finish({error:'NETWORK'})
+    await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
+  }}
+}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+  try{
+    const app=await start({host:'0.0.0.0',port:Number(process.env.PORT||3000),
+      domain:process.env.ZEST_DOMAIN,ownerHash:process.env.ZEST_OWNER_HASH,
+      macHash:process.env.ZEST_MAC_HASH,sessionKey:process.env.ZEST_SESSION_KEY})
+    console.log('Zest is ready')
+    for(const event of ['SIGINT','SIGTERM'])process.once(event,()=>app.close())
+  }catch{console.error('Check Zest settings and restart the service.');process.exitCode=1}
+}

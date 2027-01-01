@@ -1,0 +1,7 @@
+*
+!public/
+!public/**
+!deploy/
+!deploy/railway/
+!deploy/railway/server.mjs
+!deploy/railway/unlock.html
