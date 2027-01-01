@@ -53,15 +53,19 @@ export function openLink({dir,secret,hostID,ownerHash,origin,fetcher}){
     }
     return stopping
   }
-  async function estimate(data){
+  async function estimate(data,signal){
     if(request)throw Error('BUSY')
     const control=request=new AbortController()
     let session
     try{
+      // OAuth rotation must persist even if the iPhone cancels the meal.
       session=await vault.ensure()
+      signal?.throwIfAborted()
       const result=await estimateMeal(session.access,data,(url,options)=>{
         if(vault.current()!==session)throw Error('PLAN_DISABLED')
-        return fetcher(url,{...options,signal:AbortSignal.any([options.signal,control.signal])})
+        const combined=AbortSignal.any([options.signal,control.signal,signal].filter(Boolean))
+        combined.throwIfAborted()
+        return fetcher(url,{...options,signal:combined})
       })
       if(vault.current()!==session)throw Error('PLAN_DISABLED')
       return result

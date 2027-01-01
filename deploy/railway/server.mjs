@@ -27,7 +27,9 @@ const errors=new Map(Object.entries({
   PLAN_DISABLED:[403,'Open Zest Connect on your Mac to connect your ChatGPT plan.'],
   PLAN_INELIGIBLE:[403,'This account cannot use the ChatGPT plan connection.'],
   PLAN_LIMIT:[429,'ChatGPT usage limit reached. Check usage in ChatGPT.'],
-  MODEL_UNAVAILABLE:[422,'No compatible GPT model was available for this meal.'],
+  MODEL_UNAVAILABLE:[422,'GPT-6.3 Astra is unavailable for this input on your plan.'],
+  MAX_UNAVAILABLE:[422,'Max reasoning is unavailable for this request. No lower setting was used.'],
+  SEARCH_UNAVAILABLE:[422,'Web search could not be completed for this estimate. Nothing was logged.'],
   TEMPORARY:[503,'ChatGPT is temporarily unavailable. Try later.'],
   INCOMPLETE:[502,'ChatGPT could not finish the estimate. Usage may still count.'],
   NETWORK:[502,'Check that your Mac is awake with Zest Connect running.'],
@@ -51,7 +53,7 @@ function reply(res,status,data,extra={}){
 function deny(res,status=403){reply(res,status,{error:'Unavailable'})}
 function redirect(res,path,extra={}){reply(res,303,undefined,{Location:path,...extra})}
 
-export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,renewal,fetcher=fetch,pollMs=24000,jobMs=79000}={}){
+export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,renewal,fetcher=fetch,pollMs=24000,jobMs=270000}={}){
   if(typeof domain!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}\.up\.railway\.app$/.test(domain)
     ||![ownerHash,macHash,sessionKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))
     ||new Set([ownerHash,macHash,sessionKey]).size!==3)throw Error('Check Zest configuration')
@@ -71,6 +73,18 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   function prune(){
     for(const [k,row] of diagnostics)if(Date.now()-row.at>24*hour||diagnostics.size>50)diagnostics.delete(k)
   }
+  function respondMeal(res,record,{items,model,webSearch,reasoning,sources}){
+    record.model=model
+    record.steps.push(items.length?'PLAN_COMPLETED':'NO_FOOD')
+    // The diagnostics map keeps the mode, never queries, source URLs, or food data.
+    const details={}
+    if(webSearch===true && reasoning==='max'){
+      record.reasoning=details.reasoning='max'
+      record.webSearch=details.webSearch=true
+      details.sources=Array.isArray(sources)?sources.slice(0,6):[]
+    }
+    reply(res,200,{check:record.check,model,items,unknown:[],method:'ChatGPT · '+model,...details})
+  }
   function finish(data){
     const current=job
     if(!current)return
@@ -82,9 +96,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     record.ms=Date.now()-record.at
     if(data?.ok===true&&Array.isArray(data.items)&&data.items.length<=12&&
       typeof data.model==='string'&&/^gpt-[\w.-]{1,96}$/.test(data.model)){
-      record.model=data.model
-      record.steps.push(data.items.length?'PLAN_COMPLETED':'NO_FOOD')
-      reply(res,200,{check:record.check,model:data.model,items:data.items,unknown:[],method:'ChatGPT · '+data.model})
+      respondMeal(res,record,data)
     }else{
       const reason=errors.has(data?.error)?data.error:'UNKNOWN'
       const [status,error]=errors.get(reason)
@@ -107,11 +119,11 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
   async function estimate(res,data){
     const record={at:Date.now(),check:code(),steps:['PLAN_REQUEST']}
     diagnostics.set(record.check,record);prune()
+    const controller=new AbortController()
+    const cancel=()=>controller.abort()
+    res.once('close',cancel)
     try{
-      const {model,items,method}=await link.estimate(data)
-      record.model=model
-      record.steps.push(items.length?'PLAN_COMPLETED':'NO_FOOD')
-      reply(res,200,{check:record.check,model,items,unknown:[],method})
+      respondMeal(res,record,await link.estimate(data,controller.signal))
     }catch(e){
       const reason=errors.has(e.message)?e.message:'UNKNOWN'
       const [status,message]=errors.get(reason)
@@ -119,7 +131,10 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
         reason==='PLAN_DISABLED'?'Open Zest Link on your Mac to reconnect your ChatGPT plan.':message
       record.steps.push(reason)
       reply(res,status,{check:record.check,error})
-    }finally{record.ms=Date.now()-record.at}
+    }finally{
+      res.off('close',cancel)
+      record.ms=Date.now()-record.at
+    }
   }
   async function handle(req,res){
     const path=req.url,get=req.method==='GET'||req.method==='HEAD'

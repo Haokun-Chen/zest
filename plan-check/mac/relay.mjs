@@ -21,7 +21,7 @@ export async function verifyPair(origin,code,fetcher=fetch){
   }catch{return false}
 }
 const allowed=new Set(['INVALID_INPUT','PLAN_DISABLED','PLAN_INELIGIBLE','PLAN_LIMIT',
-  'MODEL_UNAVAILABLE','TEMPORARY','INCOMPLETE','NETWORK','UNSUPPORTED','BUSY'])
+  'MODEL_UNAVAILABLE','SEARCH_UNAVAILABLE','MAX_UNAVAILABLE','TEMPORARY','INCOMPLETE','NETWORK','UNSUPPORTED','BUSY'])
 async function readJob(response){
   const parts=[]
   let size=0
@@ -66,7 +66,8 @@ export function serveRelay({origin,code,vault,onState,fetcher=fetch,openAI=fetch
             return openAI(url,{...opts,signal:opts.signal?AbortSignal.any([signal,opts.signal]):signal})
           })
           if(signal.aborted||vault.current()!==session)throw Error('PLAN_DISABLED')
-          result={id,ok:true,items:meal.items,model:meal.model}
+          result={id,ok:true,items:meal.items,model:meal.model,reasoning:meal.reasoning,
+            webSearch:meal.webSearch,sources:meal.sources}
         }catch(e){
           result={id,error:allowed.has(e.message)?e.message:'UNKNOWN'}
           if(e.message==='PLAN_DISABLED'&&!signal.aborted)await vault.disconnect()

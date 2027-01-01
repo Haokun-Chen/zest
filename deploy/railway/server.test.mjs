@@ -6,6 +6,8 @@ import {randomBytes,createHash} from 'node:crypto'
 import {start} from './server.mjs'
 import {serveRelay,verifyPair} from '../../plan-check/mac/relay.mjs'
 
+const searchItem={type:'web_search_call',status:'completed',action:{type:'search',
+  queries:['private example'],sources:[{type:'url',url:'https://nutrition.example.test/pear'}]}}
 const domain='example.up.railway.app', origin='https://'+domain
 const hash=(s,fmt='hex')=>createHash('sha256').update(s).digest(fmt)
 async function fixture(t,options={}){
@@ -67,12 +69,12 @@ test('paired Mac alone calls OpenAI, tests image, diary events, disconnection an
   const vault={ensure:async()=>session,current:()=>session,disconnect:async()=>{session=null;return true}}
   const openAI=async(url,opts)=>{
     assert.equal(opts.headers.Authorization,'Bearer synthetic-credential')
-    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'}]})
+    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'},{visibility:'list',slug:'gpt-6.3-astra'}]})
     assert.ok(opts.body.includes('synthetic pear')&&opts.body.includes('input_image'))
     assert.equal(JSON.parse(opts.body).store,false)
     calls++
     const text=JSON.stringify({items:[{name:'Pear',grams:150,kcal:84,protein:1,carbs:22,fat:0,sat:0,fiber:5,soluble:null}]})
-    return new Response('data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}})+'\n\n')
+    return new Response('data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[searchItem,{type:'message',content:[{type:'output_text',text}]}]}})+'\n\n')
   }
   const link=serveRelay({origin,code,vault,onState(){},fetcher,openAI})
   t.after(()=>link.stop())
@@ -110,7 +112,7 @@ test('iPhone runs one direct sample with the ordinary relay offline, no renewal 
     if(!opts.headers.Authorization)return Response.json({},{status:401})
     assert.equal(opts.headers.Authorization,'Bearer '+token)
     hits.push(new URL(url).pathname)
-    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'}]})
+    if(url.endsWith('/models'))return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'},{visibility:'list',slug:'gpt-6.3-astra'}]})
     assert.match(opts.body,/oats/)
     const text=JSON.stringify({kcal:250,protein_g:8,saturated_fat_g:1,soluble_fiber_g:null})
     const e={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}}
@@ -208,14 +210,14 @@ test('one Mac consent, Railway restart, phone estimate with rotated credentials,
     assert.equal(opts.headers.Authorization,rotations?'Bearer access-two':'Bearer synthetic-credential')
     if(url.endsWith('/models')){
       checks++
-      return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'}]})
+      return Response.json({models:[{visibility:'list',slug:'gpt-5-mini'},{visibility:'list',slug:'gpt-6.3-astra'}]})
     }
     assert.equal(url,'https://api.openai.com/v1/responses')
     assert.equal(JSON.parse(opts.body).store,false)
     assert.match(opts.body,/pear/)
     estimates++
     const text=JSON.stringify({items:[{name:'Pear',grams:150,kcal:84,protein:1,carbs:22,fat:0,sat:0,fiber:5,soluble:null}]})
-    const event={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}}
+    const event={type:'response.completed',response:{status:'completed',output:[searchItem,{type:'message',content:[{type:'output_text',text}]}]}}
     return new Response('data: '+JSON.stringify(event)+'\n\n')
   }
   const opts={renewal,directHostID,fetcher:remote}
@@ -251,11 +253,17 @@ test('one Mac consent, Railway restart, phone estimate with rotated credentials,
   assert.equal(rotations,0)
   const result=await phone.post('/api/estimate',{provider:'plan',text:'pear'})
   assert.equal(result.status,200)
-  const {check,items}=JSON.parse(result.body)
+  const {check,items,reasoning,model,webSearch,sources}=JSON.parse(result.body)
+  assert.equal(reasoning,'max')
+  assert.equal(model,'gpt-6.3-astra')
+  assert.equal(webSearch,true)
+  assert.equal(sources[0].url,'https://nutrition.example.test/pear')
   assert.equal(items[0].food.name,'Pear')
   const diag=await phone.get('/api/check/'+check)
   assert.deepEqual(JSON.parse(diag.body).steps,['PLAN_REQUEST','PLAN_COMPLETED'])
-  assert.doesNotMatch(diag.body,/pear/i)
+  assert.doesNotMatch(diag.body,/pear|private example|nutrition.example.test/i)
+  assert.equal(JSON.parse(diag.body).reasoning,'max')
+  assert.equal(JSON.parse(diag.body).webSearch,true)
   const status=await phone.get('/api/models')
   assert.ok(JSON.parse(status.body).renewedAt>0)
   assert.doesNotMatch(status.body+diag.body+result.body,/access-two|renew-two|test-subject|app_test_client/)

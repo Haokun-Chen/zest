@@ -16,7 +16,7 @@ try{
  if(raw){const data=JSON.parse(raw);if(!validate(data))throw Error();record=data}
 }catch{corrupt=true}
 let page='diary',day=localDay(),lastToday=day,photo=null,text='',locked=false,whichMeal=null,request=null
-let review=[],reviewDate,reviewMeal,editing=null,estimateType='',reviewWarning='',toastTimer
+let review=[],reviewDate,reviewMeal,editing=null,reviewEvidence=null,reviewWarning='',toastTimer
 const names={diary:'Diary',trends:'Trends',goals:'Goals'}
 const navIcons={diary:'book-open',trends:'chart-no-axes-combined',goals:'target'}
 const symbols={protein:'dumbbell',soluble:'wheat',sat:'droplet',fiber:'sprout',kcal:'flame'}
@@ -186,8 +186,45 @@ async function readPhoto(file){
  }catch{status('Couldn’t read this picture. Try taking a photo or choosing a JPEG.',true)}
  finally{URL.revokeObjectURL(url)}
 }
-function startReview(items,method='',meal=null,warning=''){
- editing=null;review=items;estimateType=method;reviewDate=day;reviewMeal=meal||whichMeal||guessMeal();reviewWarning=warning
+// Citations belong to this review only. Never attach them to a saved food.
+function estimateLinks(list){
+ if(!Array.isArray(list))return ''
+ const seen=new Set(),links=[]
+ for(const source of list){
+   const url=source?.url
+   if(typeof url!=='string'||url.length>4096||!/^https:\/\//i.test(url)||/[\s\\\x00-\x1f\x7f]/.test(url))continue
+   let target
+   try{target=new URL(url)}catch{continue}
+   const host=target.hostname
+   if(target.protocol!=='https:'||target.username||target.password||target.port||seen.has(target.href)||
+      !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(host)||/\.(localhost|local|internal|home\.arpa)$/i.test(host))continue
+   seen.add(target.href)
+   const domain=host.replace(/^www\./,'')
+   const title=typeof source.title==='string'?source.title.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,160):''
+   const label=esc(title?domain+' · '+title:domain)
+   links.push(`<a href="${esc(target.href)}" title="${label}" aria-label="${label}" target="_blank" rel="noopener noreferrer">${esc(domain)}<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 9.5 9.5 2.5M3 2.5h6.5V9"/></svg></a>`)
+   if(links.length===6)break
+ }
+ return links.length?`<div class="estimateLinks" role="group" aria-label="Estimate sources"><strong>Sources</strong>${links.join('')}</div>`:''
+}
+function estimateFeatures(data){
+ const features=[]
+ if(data.reasoning==='max')features.push('Max reasoning')
+ else if(data.reasoning==='xhigh')features.push('Extra high reasoning')
+ else if(data.reasoning==='high')features.push('High reasoning')
+ if(data.webSearch===true)features.push('Web search')
+ return features.join(' · ')
+}
+function modelName(model,otherwise=model){
+ return model==='gpt-6.3-astra'?'GPT-6.3 Astra':otherwise
+}
+function startReview(data,meal=null,warning=''){
+ reviewEvidence={
+   method:modelName(data.model,data.method),
+   detail:estimateFeatures(data),
+   links:data.webSearch===true?estimateLinks(data.sources):''
+ }
+ editing=null;review=data.items;reviewDate=day;reviewMeal=meal||whichMeal||guessMeal();reviewWarning=warning
  reviewSheet()
 }
 function busy(active){
@@ -201,7 +238,7 @@ async function estimate(){
  if(locked){request?.abort();return}
  if(!text.trim()&&!photo){status('Describe a meal or add a photo to estimate it.');$('#description').focus();return}
  if(text.length>700)return status('Use up to 700 characters for a meal description.',true)
- const ctl=request=new AbortController(),timeout=setTimeout(()=>ctl.abort('timeout'),88000)
+ const ctl=request=new AbortController(),timeout=setTimeout(()=>ctl.abort('timeout'),285000)
  busy(true);status('Checking your ChatGPT connection…')
  let slow
  try{
@@ -210,7 +247,7 @@ async function estimate(){
    if(ctl.signal.aborted)return status('')
    if(disconnecting||!plan?.connected){status('Your meal hasn’t been sent.');aiSettings(false);return}
    status('ChatGPT is estimating foods and portions…')
-   slow=setTimeout(()=>status('Still estimating. You can cancel and try again later.'),12500)
+   slow=setTimeout(()=>status('Still estimating. A web lookup can take a few minutes. Keep Zest open or tap Cancel.'),15000)
    const response=await sendJSON('/api/estimate',{text,image:photo,provider:'plan'},ctl.signal)
    const data=await response.json()
    lastCheck=validCode(data.check)
@@ -221,9 +258,10 @@ async function estimate(){
    if(!data.model||!data.method?.startsWith('ChatGPT'))return status('Couldn’t verify the ChatGPT result.'+code,true)
    if(!data.items?.length){status('No matching foods. Add portion details and try again.'+code,true);return}
    status('')
-   startReview(data.items,data.method,mealFromText(),data.unknown?.length?'Couldn’t include '+data.unknown.join(', ')+'. Add missing foods before saving.':'')
+   startReview(data,mealFromText(),data.unknown?.length?'Couldn’t include '+data.unknown.join(', ')+'. Add missing foods before saving.':'')
  }catch(e){
-   if(ctl.signal.aborted&&ctl.signal.reason!=='timeout')status('')
+   if(ctl.signal.reason==='timeout')status('The estimate timed out. Nothing was logged. Check your plan usage before retrying.',true)
+   else if(ctl.signal.aborted)status('')
    else status('Couldn’t reach ChatGPT. Check your connection and try again.',true)
  }finally{
     clearTimeout(timeout);clearTimeout(slow);request=null;busy(false)
@@ -232,13 +270,16 @@ async function estimate(){
 
 // Build and review a meal without touching the diary until the save action.
 function reviewSheet(){
- const t=totals(review)
- sheet(editing?'Edit food':estimateType?'Review estimate':'Review meal',`
+ const t=totals(review),evidence=reviewEvidence
+ sheet(editing?'Edit food':evidence?'Review estimate':'Review meal',`
  <div class="cols">
  <label>Meal<select id="mealType">${choices(reviewMeal)}</select></label>
  <label>Date<input type="date" id="mealDate" value="${reviewDate}" min="2000-01-01" max="${localDay()}"></label>
  </div>
- ${estimateType?`<div class="note checkNote">${photo?'<img alt="Meal to review" src="'+photo+'">':''}<span><strong>${esc(estimateType)}</strong><br>Check portions and add any missing oils or sauces.${testCode(lastCheck)}</span></div>`:''}
+ ${evidence?`<div class="note checkNote">
+ <div class="estimateSummary">${photo?'<img alt="Meal to review" src="'+photo+'">':''}
+ <div><strong>${esc(evidence.method)}</strong>${evidence.detail?`<small>${evidence.detail}</small>`:'<br>'}Check portions and add any missing oils or sauces.${testCode(lastCheck)}</div></div>
+ ${evidence.links}</div>`:''}
  ${reviewWarning?`<p class="warn small">${esc(reviewWarning)}</p>`:''}
  <div class="reviewList">${review.map(({food:f,grams},i)=>`<div>
  <button class="revItem" data-do="adjust" data-i="${i}">
@@ -258,16 +299,17 @@ function saveReview(){
   entries.push({...item,id:editing||crypto.randomUUID(),date:reviewDate,meal:reviewMeal})
  }
  if(!update({...record,entries}))return
- if(estimateType){
+ if(reviewEvidence){
    text='';photo=null
    if(lastCheck){testEvent(lastCheck,'saved');trendCheck=lastCheck}
  }
  whichMeal=null
  show('diary',reviewDate,false);announce(editing?'Changes saved':reviewMeal+' logged')
- if(estimateType&&lastCheck)status('Test code '+lastCheck+' · Open Trends to see your updated totals.')
+ if(reviewEvidence&&lastCheck)status('Test code '+lastCheck+' · Open Trends to see your updated totals.')
+ reviewEvidence=null
 }
 function startManual(meal,mode='library'){
- editing=null;review=[];reviewMeal=meal||guessMeal();reviewDate=day;estimateType='';reviewWarning=''
+ editing=null;review=[];reviewMeal=meal||guessMeal();reviewDate=day;reviewEvidence=null;reviewWarning=''
  if(mode==='library')browse()
  else formFood()
 }
@@ -373,7 +415,7 @@ function goals(){
 }
 
 function settings(){
- const estimateInfo=plan?.railwayHost?'Your personal Railway server sends each meal you submit to OpenAI.':
+ const estimateInfo=plan?.railwayHost?'Your personal Railway server sends each meal you submit to OpenAI. Food queries may go to web search providers.':
    plan?.macHost?'Estimates go through your private Railway service to your Mac, then to OpenAI.':
    'Estimate sends your meal description and photo to OpenAI using your connected ChatGPT plan.'
  sheet('Settings',`<div class="options">
@@ -437,6 +479,7 @@ const checkSteps=new Map(Object.entries({
  PLAN_REQUEST:'Request received',PLAN_COMPLETED:'Estimate ready',SAVED:'Saved',TRENDS:'Trends opened',
  PLAN_DISABLED:'Reconnect ChatGPT',INVALID_INPUT:'Check the meal input',PLAN_INELIGIBLE:'Plan unavailable',
  PLAN_LIMIT:'Plan limit reached',MODEL_UNAVAILABLE:'Model unavailable',NO_FOOD:'No foods found',
+ SEARCH_UNAVAILABLE:'Web search unavailable',MAX_UNAVAILABLE:'Max reasoning unavailable',
  TEMPORARY:'Temporarily unavailable',UNKNOWN:'Estimate failed',BUSY:'Server busy',
  INCOMPLETE:'Incomplete result',UNSUPPORTED:'Unsupported input',NETWORK:'Connection failed'
 }))
@@ -453,7 +496,9 @@ async function showCheck(box,check){
      const steps=[...new Set(row.steps.map(step=>checkSteps.get(step)).filter(Boolean))]
      if(steps.length>1)steps.shift()
      const details=[]
-     if(typeof row.model==='string'&&/^gpt-[a-z0-9.-]{1,65}$/.test(row.model))details.push(row.model)
+     if(typeof row.model==='string'&&/^gpt-[a-z0-9.-]{1,65}$/.test(row.model))details.push(modelName(row.model))
+     const features=estimateFeatures(row)
+     if(features)details.push(features)
      if(Number.isFinite(row.ms)&&row.ms>=0&&row.ms<=3600000)details.push((row.ms/1000).toFixed(1)+' s')
      summary=steps.join(' · ')+(details.length?'\n'+details.join(' · '):'')
    }
@@ -499,7 +544,7 @@ function railwayInfo(ready){
  const when=renewed?new Date(stamp).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''
  return `${ready?`<div class="renewalInfo">Your server renews access when an estimate needs it. After about 30 days without a renewal, sign in again with Zest Link on your Mac.
  ${renewed?`<small>${I('circle-check',15)}Last automatic renewal · ${esc(when)}</small>`:''}</div>`:''}
- <p class="small">Estimate sends your text and photo to your personal Railway server, then to OpenAI. Your diary stays on this device. Estimates stop if your plan is unavailable.</p>`
+ <p class="small">Estimate sends your text and photo through your personal Railway server to OpenAI. Food queries may go to web search providers. Your diary stays on this device. Estimates stop if your plan is unavailable.</p>`
 }
 function renderPlan(lookup=false){
  const bar=$('#planStatus')
@@ -627,7 +672,7 @@ document.addEventListener('click',async ev=>{
   case 'drop':review.splice(idx,1);reviewSheet();break
   case 'edit':{
     const row=record.entries.find(x=>x.id===button.dataset.id)
-    editing=row.id;review=[{food:row.food,grams:row.grams}];reviewMeal=row.meal;reviewDate=row.date;estimateType='';reviewWarning='';reviewSheet();break
+    editing=row.id;review=[{food:row.food,grams:row.grams}];reviewMeal=row.meal;reviewDate=row.date;reviewEvidence=null;reviewWarning='';reviewSheet();break
   }
   case 'save':saveReview();break
   case 'delete':sheet('Delete food?',`<p>Remove ${esc(review[0].food.name)} from your diary?</p><div class="split"><button class="secondary" data-do="review">Cancel</button><button class="danger" data-do="confirmDelete">Delete</button></div>`);break
