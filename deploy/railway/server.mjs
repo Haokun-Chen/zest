@@ -14,7 +14,7 @@ const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Re
   'Strict-Transport-Security':'max-age=31536000',
   'Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
   'Permissions-Policy':'geolocation=(), microphone=()'}
-const shell=new Set(['index.html','app.js','data.js','foods.js','icons.js','trends.js','sw.js',
+const shell=new Set(['index.html','app.js','sync.js','data.js','foods.js','icons.js','trends.js','sw.js',
   'styles.css','trends.css','dm-sans.woff2','fraunces.woff2','citrus.png','illustrations.png'])
 const icons=new Set(['manifest.webmanifest','apple-touch-icon.png','icon-192.png','icon-512.png','zest.svg'])
 const hour=3600000, ttl=90*24*hour, keyName='__Host-zest'
@@ -37,12 +37,13 @@ const errors=new Map(Object.entries({
   BUSY:[429,'An estimate is still in progress. Please wait.'],
   UNKNOWN:[502,'Unable to finish your estimate.']
 }))
-async function read(req,max){
+async function read(req,max,binary=false){
   if(Number(req.headers['content-length'])>max)throw Error()
   let n=0
   const parts=[]
   for await(const part of req){if((n+=part.length)>max)throw Error();parts.push(part)}
-  return Buffer.concat(parts).toString()
+  const body=Buffer.concat(parts)
+  return binary?body:body.toString()
 }
 function object(value){return !!value && typeof value==='object'&&!Array.isArray(value)}
 function reply(res,status,data,extra={}){
@@ -53,7 +54,7 @@ function reply(res,status,data,extra={}){
 function deny(res,status=403){reply(res,status,{error:'Unavailable'})}
 function redirect(res,path,extra={}){reply(res,303,undefined,{Location:path,...extra})}
 
-export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,renewal,fetcher=fetch,pollMs=24000,jobMs=270000}={}){
+export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,sessionKey,directHostID,renewal,diary,photoCheck=true,fetcher=fetch,pollMs=24000,jobMs=270000}={}){
   if(typeof domain!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}\.up\.railway\.app$/.test(domain)
     ||![ownerHash,macHash,sessionKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))
     ||new Set([ownerHash,macHash,sessionKey]).size!==3)throw Error('Check Zest configuration')
@@ -136,9 +137,35 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
       record.ms=Date.now()-record.at
     }
   }
+  async function diaryRequest(req,res,path,get){
+    if(!diary)return deny(res,503)
+    const photo=path.match(/^\/api\/photos\/([a-f0-9-]{36})$/)?.[1]
+    if(!photo&&path!=='/api/diary')return deny(res,404)
+    try{
+      if(get){
+        if(!photo)return reply(res,200,diary.read())
+        const bytes=await diary.getPhoto(photo)
+        res.writeHead(200,{...headers,'Content-Type':'image/jpeg','Cross-Origin-Resource-Policy':'same-origin'})
+        return res.end(bytes)
+      }
+      if(req.method!=='POST'||req.headers.origin!==origin)return deny(res)
+      if(photo){
+        if(req.headers['content-type']!=='image/jpeg')return deny(res,415)
+        await diary.putPhoto(photo,await read(req,1350000,true))
+        return reply(res,200,{ok:true})
+      }
+      if(req.headers['content-type']!=='application/json')return deny(res,415)
+      let change
+      try{change=JSON.parse(await read(req,6100000))}catch{return deny(res,400)}
+      return reply(res,200,diary.save(change))
+    }catch(e){
+      const code=e.message==='CONFLICT'?409:e.message==='MISSING'?404:e.message==='INVALID'?400:503
+      return deny(res,code)
+    }
+  }
   async function handle(req,res){
     const path=req.url,get=req.method==='GET'||req.method==='HEAD'
-    if(get&&path==='/healthz')return reply(res,200,link?{ok:true,renewal:true}:{ok:true})
+    if(get&&path==='/healthz')return reply(res,200,{ok:true,...(link?{renewal:true}:{}),...(diary?{diary:true,photos:photoCheck}:{})})
     if(req.headers.host!==domain || (req.headers.origin!==undefined&&req.headers.origin!==origin)||
        !/^\/(?!\/)/.test(path))return deny(res)
     if(path.startsWith('/bridge/')){
@@ -203,6 +230,7 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     if(path.startsWith('/api/')){
       if(!valid(req))return deny(res,401)
       if(['cross-site','same-site'].includes(req.headers['sec-fetch-site']))return deny(res)
+      if(path==='/api/diary'||path.startsWith('/api/photos/'))return diaryRequest(req,res,path,get)
       if(get&&path==='/api/models')return reply(res,200,link?{...link.status(),check:boot}:{provider:'plan',host:'mac',renewable:true,
         connected:!!listener||!!job,check:boot})
       if(get&&/^\/api\/check\/[0-9A-F]{8}$/.test(path)){
@@ -253,14 +281,31 @@ export async function start({domain,port=0,host='127.0.0.1',ownerHash,macHash,se
     if(listener){clearTimeout(listener.timer);reply(listener.res,503);listener=null}
     finish({error:'NETWORK'})
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
-    await stopped
+    await Promise.all([stopped,diary?.close()])
   }}
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   try{
     const {prepare}=await import('./storage.mjs')
     const renewal=prepare()
-    const app=await start({renewal,host:'0.0.0.0',port:Number(process.env.PORT||3000),
+    let diary,photoCheck
+    if(process.env.ZEST_DIARY_KEY!==undefined){
+      const {openDiary}=await import('./diary.mjs')
+      const {openPhotos}=await import('./photos.mjs')
+      const env=process.env
+      if(!renewal||[renewal.secret,env.ZEST_SESSION_KEY,env.ZEST_OWNER_HASH,env.ZEST_MAC_HASH].includes(env.ZEST_DIARY_KEY))throw Error()
+      const photos=openPhotos({bucket:env.ZEST_PHOTO_BUCKET,endpoint:env.ZEST_PHOTO_ENDPOINT,
+        region:env.ZEST_PHOTO_REGION,accessKeyId:env.ZEST_PHOTO_ACCESS_KEY_ID,secretAccessKey:env.ZEST_PHOTO_SECRET_ACCESS_KEY})
+      // A transient bucket outage must not stop the diary or OpenAI connection.
+      photoCheck=await photos.probe().then(()=>true,()=>false)
+      console.log(photoCheck?'Photo storage verified':'Photo storage unavailable at startup')
+      diary=openDiary({dir:renewal.dir,secret:env.ZEST_DIARY_KEY,photos})
+      delete env.ZEST_DIARY_KEY
+      delete env.ZEST_PHOTO_ACCESS_KEY_ID
+      delete env.ZEST_PHOTO_SECRET_ACCESS_KEY
+      console.log('Diary storage verified')
+    }
+    const app=await start({renewal,diary,photoCheck,host:'0.0.0.0',port:Number(process.env.PORT||3000),
       domain:process.env.ZEST_DOMAIN,directHostID:process.env.ZEST_DIRECT_HOST_ID,ownerHash:process.env.ZEST_OWNER_HASH,
       macHash:process.env.ZEST_MAC_HASH,sessionKey:process.env.ZEST_SESSION_KEY})
     console.log('Zest is ready')

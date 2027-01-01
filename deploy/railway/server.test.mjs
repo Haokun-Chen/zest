@@ -20,7 +20,7 @@ async function fixture(t,options={}){
       const req=http.request({port:app.port,host:'127.0.0.1',path,headers:{host:domain,...headers},method,signal},res=>{
         const chunks=[]
         res.on('data',p=>chunks.push(p))
-        res.on('end',()=>ok({status:res.statusCode,body:Buffer.concat(chunks).toString(),headers:res.headers}))
+        res.on('end',()=>ok({status:res.statusCode,body:Buffer.concat(chunks).toString(),bytes:Buffer.concat(chunks),headers:res.headers}))
         res.on('error',err)
       })
       req.on('error',err);req.end(body)
@@ -294,4 +294,119 @@ test('grant cannot be installed with a modified envelope or unverified plan',asy
     assert.equal(checks,tamper?0:1)
     assert.equal(existsSync(join(renewal.dir,'session.json')),false)
   }
+})
+
+import {openDiary} from './diary.mjs'
+import {createSync} from '../../public/sync.js'
+import {defaults} from '../../public/data.js'
+
+const blank=()=>({version:1,goals:{...defaults},entries:[]})
+const exampleFood=()=>({id:randomUUID(),date:'2026-12-30',meal:'Dinner',grams:100,
+  food:{name:'Test soup',grams:100,kcal:90,carbs:10,fiber:2,soluble:0.6,protein:5,sat:1,fat:3}})
+async function diaryFixture(t){
+  const files=new Map()
+  const photos={
+    async put(id,data){files.set(id,data)},
+    async get(id){if(!files.has(id))throw Error('MISSING');return files.get(id)},
+    async remove(id){files.delete(id)}
+  }
+  const diary=openDiary({...temporaryVault(t),photos})
+  const f=await fixture(t,{diary})
+  function device(){
+    const local={record:blank(),tables:{photos:new Map(),sync:new Map()},online:true,hasRecord:true}
+    local.sync=createSync({
+      read:()=>local.record, apply:next=>{local.record=next;local.hasRecord=true;return true},
+      hasRecord:()=>local.hasRecord,
+      store:async(table,method,value,key)=>{
+        const map=local.tables[table]
+        if(method==='getAllKeys')return [...map.keys()]
+        if(method==='put')return map.set(key,structuredClone(value))
+        if(method==='delete')return map.delete(value)
+        return structuredClone(map.get(value))
+      },
+      fetcher:async(path,opts)=>{
+        if(!local.online||(!local.photosOnline&&local.photosOnline!==undefined&&path.startsWith('/api/photos/')))throw Error('offline')
+        const res=await f.request(path,{method:opts.method,body:opts.body,headers:{origin,cookie:f.cookie,...opts.headers}})
+        return new Response(res.bytes,{status:res.status,headers:res.headers})
+      }
+    })
+    return local
+  }
+  return {...f,device,files}
+}
+test('diary and photos require an owner cookie and same-origin mutations',async t=>{
+  const {get,request,post}=await diaryFixture(t)
+  const path='/api/photos/'+randomUUID()
+  for(const url of ['/api/diary',path])assert.equal((await request(url)).status,401)
+  assert.equal((await get(path)).status,404)
+  assert.equal((await post(path,{})).status,415)
+  assert.equal((await post('/api/diary',{revision:0,record:blank()},'https://elsewhere.test')).status,403)
+  assert.equal((await post('/api/diary',{revision:0,record:{}})).status,400)
+  assert.equal((await post('/api/diary',{revision:1,record:blank()})).status,409)
+  const read=await get('/api/diary')
+  assert.equal(read.headers['cache-control'],'no-store')
+  assert.deepEqual(JSON.parse(read.body),{revision:0,record:null})
+})
+test('old local meals, photo queue, encrypted store, second-device recovery and shared photo removal',async t=>{
+  const {device,files,get}=await diaryFixture(t)
+  const phone=device(),second=device()
+  const id=randomUUID(),image='data:image/jpeg;base64,/9j/AN//2Q=='
+  const original=exampleFood()
+  phone.record.entries.push(original)
+  phone.record.goals.protein=130
+  assert.ok(await phone.sync.run())
+  const entry={...exampleFood(),photoId:id}
+  phone.record.entries.push(entry,{...exampleFood(),photoId:id})
+  phone.photosOnline=false
+  await phone.sync.queuePhoto(id,image)
+  assert.equal(await phone.sync.run(),false)
+  assert.equal(phone.sync.status().state,'Photo pending')
+  assert.equal(await phone.sync.photo(id),image)
+  assert.equal(phone.tables.photos.size,1)
+  phone.photosOnline=true
+  assert.ok(await phone.sync.run())
+  assert.equal(phone.tables.photos.size,0)
+  assert.equal(files.size,1)
+  assert.ok(files.get(id).length>28)
+  assert.ok(await second.sync.run())
+  assert.deepEqual(second.record,phone.record)
+  assert.equal(await second.sync.photo(id),image)
+  assert.equal((await get('/api/photos/'+id)).headers['cache-control'],'no-store')
+  second.record=blank()
+  second.hasRecord=false
+  assert.ok(await second.sync.run())
+  assert.deepEqual(second.record,phone.record)
+  phone.record.entries.pop()
+  assert.ok(await phone.sync.run())
+  assert.equal(await phone.sync.photo(id),image)
+  phone.record.entries.pop()
+  assert.ok(await phone.sync.run())
+  assert.ok(await second.sync.run())
+  assert.equal((await get('/api/photos/'+id)).status,404)
+  assert.deepEqual(second.record.entries,[original])
+})
+test('disjoint offline edits merge, simultaneous changes to the same goal wait for a choice',async t=>{
+  const {device}=await diaryFixture(t)
+  const a=device(),b=device()
+  a.record.entries.push(exampleFood())
+  await a.sync.run()
+  await b.sync.run()
+  b.online=false
+  b.record.entries.push(exampleFood())
+  assert.equal(await b.sync.run(),false)
+  a.record.entries.push(exampleFood())
+  await a.sync.run()
+  b.online=true
+  assert.ok(await b.sync.run())
+  assert.equal(b.record.entries.length,3)
+  await a.sync.run()
+  a.record.goals.protein=90
+  b.record.goals.protein=100
+  await a.sync.run()
+  assert.equal(await b.sync.run(),false)
+  assert.equal(b.sync.status().conflict,true)
+  assert.equal(b.record.goals.protein,100)
+  assert.equal(await b.sync.resolve('server'),true)
+  assert.equal(b.record.goals.protein,90)
+  assert.equal(b.record.entries.length,3)
 })

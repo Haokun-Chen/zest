@@ -2,6 +2,7 @@ import {foods,sources} from './foods.js'
 import {icon as I} from './icons.js'
 import {mealNames,metrics,defaults,localDay,dateOf,shift,unit,totals,fmt,display,validate} from './data.js'
 import {renderTrends} from './trends.js'
+import {createSync} from './sync.js'
 
 const $=sel=>document.querySelector(sel)
 const root=$('#root'),modal=$('#modal')
@@ -16,7 +17,7 @@ try{
  if(raw){const data=JSON.parse(raw);if(!validate(data))throw Error();record=data}
 }catch{corrupt=true}
 let page='diary',day=localDay(),lastToday=day,photo=null,text='',locked=false,whichMeal=null,request=null
-let review=[],reviewDate,reviewMeal,editing=null,reviewEvidence=null,reviewWarning='',toastTimer
+let review=[],reviewDate,reviewMeal,editing=null,editSnapshot='',reviewEvidence=null,reviewWarning='',toastTimer
 const names={diary:'Diary',trends:'Trends',goals:'Goals'}
 const navIcons={diary:'book-open',trends:'chart-no-axes-combined',goals:'target'}
 const symbols={protein:'dumbbell',soluble:'wheat',sat:'droplet',fiber:'sprout',kcal:'flame'}
@@ -29,11 +30,13 @@ function announce(s){
  clearTimeout(toastTimer);t.textContent=s;t.classList.add('show')
  toastTimer=setTimeout(()=>t.classList.remove('show'),3600)
 }
-function update(next,restoring=false){
+function update(next,restoring=false,fromServer=false){
  if(!validate(next)){announce('Check the food values and try again.');return false}
  if(corrupt&&!restoring){announce('Couldn’t read stored data. Restore a backup in Settings.');return false}
  try{localStorage.setItem(storage,JSON.stringify(next))}catch{announce('Couldn’t save. Check your device storage and permissions.');return false}
- record=next;corrupt=false;return true
+ record=next;corrupt=false
+ if(!fromServer)sync.changed()
+ return true
 }
 function sheet(title,body,back=''){
  const old=modal.open
@@ -113,11 +116,8 @@ function composer(){
  <div class="status" role="status"></div>
  </section>`
 }
-function diary(){
- const rows=todayEntries()
- root.innerHTML=dateControls()+`<div class="dashboard">
- ${summary(totals(rows))}${composer()}
- <section class="meals">
+function mealCards(rows){
+ return `<section class="meals">
  <div class="sectionHead"><h2>Meal log</h2><button class="textButton" data-do="manual">${I('pen-line',17)}Add manually</button></div>
  <div class="mealList">
  ${mealNames.map((m,i)=>{
@@ -127,14 +127,29 @@ function diary(){
     <span class="art art${i}"></span>
     <span class="mealName"><strong>${m}</strong><span>${fmt(t.kcal,'kcal')} kcal${list.length?' · '+fmt(t.protein)+' g protein':''}</span></span>
     <span class="addRound">${I('plus',21)}</span></button>
-    ${list.map(x=>`<button class="entry" data-do="edit" data-id="${x.id}"><span>${esc(x.food.name)}<small>${fmt(x.grams)} g · ${fmt(totals([x]).kcal,'kcal')} kcal</small></span>${I('pencil',16)}</button>`).join('')}
+    ${list.map(x=>`<button class="entry" data-do="edit" data-id="${x.id}"><span>${esc(x.food.name)}<small>${fmt(x.grams)} g · ${fmt(totals([x]).kcal,'kcal')} kcal${x.photoId?' '+I('image',15):''}</small></span>${I('pencil',16)}</button>`).join('')}
     </div>`
- }).join('')}</div></section></div>`
+ }).join('')}</div></section>`
+}
+function diary(){
+ const rows=todayEntries()
+ root.innerHTML=dateControls()+`<div class="dashboard">${summary(totals(rows))}${composer()}${mealCards(rows)}</div>`
  renderPlan()
  const f=$('#description')
  f.addEventListener('input',()=>{text=f.value;f.style.height='auto';f.style.height=Math.min(f.scrollHeight+1,138)+'px'})
  f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();estimate()}})
  if(photo) $('.photoRow img').src=photo
+}
+// Keep the live composer, its selection and any open review or form intact.
+function refreshDiary(){
+ if(page==='diary'){
+   const rows=todayEntries()
+   $('.overview').outerHTML=summary(totals(rows))
+   $('.meals').outerHTML=mealCards(rows)
+   if(locked)busy(true)
+   if(editing&&$('#savedPhoto')&&record.entries.find(x=>x.id===editing)?.photoId!==$('#savedPhoto').dataset.photo)$('#savedPhoto').remove()
+ }else if(page==='trends')renderTrends(root,{...record,day,openDiary:d=>show('diary',d)})
+ else if(page==='goals'&&!$('#goals')?.dataset.dirty&&!$('#goals')?.contains(document.activeElement))goals()
 }
 function nutrientTable(items,goal=false){
  const t=totals(items)
@@ -218,8 +233,9 @@ function estimateFeatures(data){
 function modelName(model,otherwise=model){
  return model==='gpt-6.3-astra'?'GPT-6.3 Astra':otherwise
 }
-function startReview(data,meal=null,warning=''){
+function startReview(data,submittedPhoto,meal=null,warning=''){
  reviewEvidence={
+   photo:submittedPhoto,
    method:modelName(data.model,data.method),
    detail:estimateFeatures(data),
    links:data.webSearch===true?estimateLinks(data.sources):''
@@ -248,7 +264,8 @@ async function estimate(){
    if(disconnecting||!plan?.connected){status('Your meal hasn’t been sent.');aiSettings(false);return}
    status('ChatGPT is estimating foods and portions…')
    slow=setTimeout(()=>status('Still estimating. A web lookup can take a few minutes. Keep Zest open or tap Cancel.'),15000)
-   const response=await sendJSON('/api/estimate',{text,image:photo,provider:'plan'},ctl.signal)
+   const submittedPhoto=photo
+   const response=await sendJSON('/api/estimate',{text,image:submittedPhoto,provider:'plan'},ctl.signal)
    const data=await response.json()
    lastCheck=validCode(data.check)
    // Keep one opaque lookup code separate from the diary and all exports.
@@ -258,7 +275,7 @@ async function estimate(){
    if(!data.model||!data.method?.startsWith('ChatGPT'))return status('Couldn’t verify the ChatGPT result.'+code,true)
    if(!data.items?.length){status('No matching foods. Add portion details and try again.'+code,true);return}
    status('')
-   startReview(data,mealFromText(),data.unknown?.length?'Couldn’t include '+data.unknown.join(', ')+'. Add missing foods before saving.':'')
+   startReview(data,submittedPhoto,mealFromText(),data.unknown?.length?'Couldn’t include '+data.unknown.join(', ')+'. Add missing foods before saving.':'')
  }catch(e){
    if(ctl.signal.reason==='timeout')status('The estimate timed out. Nothing was logged. Check your plan usage before retrying.',true)
    else if(ctl.signal.aborted)status('')
@@ -271,15 +288,18 @@ async function estimate(){
 // Build and review a meal without touching the diary until the save action.
 function reviewSheet(){
  const t=totals(review),evidence=reviewEvidence
+ const savedId=editing&&record.entries.find(x=>x.id===editing)?.photoId
  sheet(editing?'Edit food':evidence?'Review estimate':'Review meal',`
  <div class="cols">
  <label>Meal<select id="mealType">${choices(reviewMeal)}</select></label>
  <label>Date<input type="date" id="mealDate" value="${reviewDate}" min="2000-01-01" max="${localDay()}"></label>
  </div>
  ${evidence?`<div class="note checkNote">
- <div class="estimateSummary">${photo?'<img alt="Meal to review" src="'+photo+'">':''}
+ <div class="estimateSummary">${evidence.photo?'<img alt="Meal to review" src="'+evidence.photo+'">':''}
  <div><strong>${esc(evidence.method)}</strong>${evidence.detail?`<small>${evidence.detail}</small>`:'<br>'}Check portions and add any missing oils or sauces.${testCode(lastCheck)}</div></div>
- ${evidence.links}</div>`:''}
+ ${evidence.links}${evidence.photo?'<small class="photoNotice">Logging this meal saves its photo to your private backup.</small>':''}</div>`:''}
+ ${savedId?`<details id="savedPhoto" data-photo="${savedId}"><summary>${I('image',18)}Meal photo ${I('chevron-down',16)}</summary>
+ <div class="shotView" role="status"></div><button class="textButton" data-do="deletePhoto">Remove photo</button></details>`:''}
  ${reviewWarning?`<p class="warn small">${esc(reviewWarning)}</p>`:''}
  <div class="reviewList">${review.map(({food:f,grams},i)=>`<div>
  <button class="revItem" data-do="adjust" data-i="${i}">
@@ -291,14 +311,60 @@ function reviewSheet(){
  ${editing?'<button class="danger wide" data-do="delete">'+I('trash-2',18)+'Delete food</button>':''}`)
  $('#mealType').onchange=e=>{reviewMeal=e.target.value;reviewSheet()}
  $('#mealDate').onchange=e=>{if(e.target.value&&e.target.validity.valid)reviewDate=e.target.value;else e.target.value=reviewDate}
+ if(savedId)$('#savedPhoto').ontoggle=e=>loadPhoto(e.currentTarget,savedId)
+}
+async function loadPhoto(box,id){
+ const view=box.querySelector('.shotView')
+ if(!box.open||view.querySelector('img')||view.dataset.loading)return
+ view.dataset.loading='1'
+ view.textContent='Loading photo…'
+ try{
+   const src=await sync.photo(id)
+   if(!box.isConnected||!box.open||box.dataset.photo!==id)return
+   if(typeof src!=='string'||!src.startsWith('data:image/jpeg;base64,'))throw Error()
+   const img=new Image()
+   img.alt='Saved meal'
+   img.onerror=()=>{if(img.isConnected)view.textContent='Couldn’t display this photo.'}
+   img.src=src
+   view.replaceChildren(img)
+ }catch{
+   if(box.isConnected)view.textContent='Photo unavailable. Check your connection or backup, then reopen the photo.'
+ }finally{delete view.dataset.loading}
+}
+function editIsCurrent(){
+ if(!editing||JSON.stringify(record.entries.find(x=>x.id===editing))===editSnapshot)return true
+ announce('This food changed elsewhere. Reopen it to see the latest entry.')
+ return false
+}
+function removePhoto(){
+ if(!editing||!editIsCurrent())return
+ const id=$('#savedPhoto')?.dataset.photo
+ if(!id)return
+ const count=record.entries.filter(x=>x.photoId===id).length
+ sheet('Remove meal photo?',`<p>This removes the shared photo from your private backup and ${count===1?'this entry':'all '+count+' linked entries'} when Zest syncs. The food and nutrient values stay in your diary.</p>
+ <div class="split"><button class="secondary" data-do="review">Cancel</button><button class="danger" id="removeSavedPhoto">Remove photo</button></div>`)
+ $('#removeSavedPhoto').onclick=()=>{
+   if(!editIsCurrent())return
+   const entries=record.entries.map(x=>{
+     if(x.photoId!==id)return x
+     const {photoId,...entry}=x
+     return entry
+   })
+   if(!update({...record,entries}))return
+   editSnapshot=JSON.stringify(entries.find(x=>x.id===editing))
+   refreshDiary();reviewSheet();announce('Photo removed')
+ }
 }
 function saveReview(){
- if(!review.length||!$('#mealDate').reportValidity())return
+ if(!review.length||!$('#mealDate').reportValidity()||!editIsCurrent())return
+ const submittedPhoto=!editing&&reviewEvidence?.photo
+ const photoId=editing?record.entries.find(x=>x.id===editing)?.photoId:submittedPhoto?crypto.randomUUID():null
  const entries=record.entries.filter(x=>x.id!==editing)
- for(const item of review){
-  entries.push({...item,id:editing||crypto.randomUUID(),date:reviewDate,meal:reviewMeal})
+ for(const {food,grams} of review){
+  entries.push({food,grams,id:editing||crypto.randomUUID(),date:reviewDate,meal:reviewMeal,...(photoId?{photoId}:{})})
  }
  if(!update({...record,entries}))return
+ if(submittedPhoto)sync.queuePhoto(photoId,submittedPhoto)
  if(reviewEvidence){
    text='';photo=null
    if(lastCheck){testEvent(lastCheck,'saved');trendCheck=lastCheck}
@@ -406,6 +472,7 @@ function goals(){
  <p role="alert" class="warn small"></p>
  <div class="split"><button class="textButton" data-do="resetGoals" type="button">Use examples</button><button class="primary">Save goals</button></div>
  </form><p class="small">Targets don’t change automatically when you adjust calories. If you have kidney disease, discuss protein intake with your care team.</p></div>`
+ $('#goals').oninput=e=>{e.currentTarget.dataset.dirty='1'}
  $('#goals').onsubmit=e=>{
    e.preventDefault()
    const goals=Object.fromEntries(Object.keys(defaults).map(k=>[k,Number($('#g-'+k).value)]))
@@ -414,11 +481,44 @@ function goals(){
  }
 }
 
+function showBackupStatus(){
+ const {state,detail,conflict}=sync.status()
+ $('.settings').classList.toggle('conflict',!!conflict)
+ $('.settings').setAttribute('aria-label',conflict?'Settings · Backup conflict':'Settings')
+ const box=$('#backupStatus')
+ if(!box)return
+ box.querySelector('.backupState').textContent=state
+ box.querySelector('.backupDetail').textContent=detail||''
+ box.querySelector('.backupChoices').hidden=!conflict
+ box.querySelector('[data-do="retrySync"]').hidden=!!conflict
+}
+function confirmSync(choice){
+ if(!sync.status().conflict)return showBackupStatus()
+ const server=choice==='server'
+ const action=server?'Use server copy':'Use device copy'
+ sheet(action+'?',`<p>${server?'This replaces the diary and goals on this device with the server copy. Any changes and photos saved only on this device will be lost.':'This replaces the server backup with this device’s diary and goals. Changes and photos saved only on the server may be lost.'}</p>
+ <p class="small">Export your diary first to keep a separate copy of the entries and goals. Exports exclude photos.</p>
+ <button class="danger wide" id="resolveSync">${action}</button>
+ <button class="textButton wide" data-do="settings">Cancel</button>`)
+ $('#resolveSync').onclick=async e=>{
+   const button=e.currentTarget
+   if(!sync.status().conflict)return settings()
+   button.disabled=true;button.textContent='Syncing…'
+   const ok=await sync.resolve(choice).catch(()=>false)
+   if(!button.isConnected)return
+   settings()
+   if(!ok)announce('Couldn’t finish. Check the backup status.')
+ }
+}
 function settings(){
  const estimateInfo=plan?.railwayHost?'Your personal Railway server sends each meal you submit to OpenAI. Food queries may go to web search providers.':
    plan?.macHost?'Estimates go through your private Railway service to your Mac, then to OpenAI.':
    'Estimate sends your meal description and photo to OpenAI using your connected ChatGPT plan.'
- sheet('Settings',`<div class="options">
+ sheet('Settings',`<section id="backupStatus" aria-label="Private backup">
+ <div class="split"><strong>Private backup</strong><button class="textButton" data-do="retrySync">${I('rotate-ccw',16)}Sync now</button></div>
+ <div role="status"><span class="backupState"></span><small class="backupDetail"></small></div>
+ <div class="backupChoices" hidden><button class="secondary" data-do="serverCopy">Use server copy</button><button class="secondary" data-do="deviceCopy">Use device copy</button></div>
+ </section><div class="options">
  <button data-do="goals">${I('target')}Daily goals</button>
  <button data-do="ai">${I('sparkles')}ChatGPT plan</button>
  <button data-do="backup">${I('download')}Export diary</button>
@@ -426,8 +526,9 @@ function settings(){
  <button data-do="install">${I('share')}Add to iPhone Home Screen</button>
  <button data-do="about">${I('info')}Nutrition sources</button>
  </div>
- <div class="note">Your log and goals stay in this browser or installed app. Export a backup before switching to the Home Screen app or clearing website data.</div>
+ <div class="note">Zest backs up your logged foods, goals and saved meal photos to your private server. Exports include entries and goals, without the photos.</div>
  <p class="small">${estimateInfo} Only foods you confirm go into your diary.</p>`)
+ showBackupStatus()
 }
 function sendJSON(path,data,signal){
  return fetch(path,{method:'POST',cache:'no-store',signal,redirect:'error',
@@ -544,7 +645,7 @@ function railwayInfo(ready){
  const when=renewed?new Date(stamp).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''
  return `${ready?`<div class="renewalInfo">Your server renews access when an estimate needs it. After about 30 days without a renewal, sign in again with Zest Link on your Mac.
  ${renewed?`<small>${I('circle-check',15)}Last automatic renewal · ${esc(when)}</small>`:''}</div>`:''}
- <p class="small">Estimate sends your text and photo through your personal Railway server to OpenAI. Food queries may go to web search providers. Your diary stays on this device. Estimates stop if your plan is unavailable.</p>`
+ <p class="small">Estimate sends your text and photo through your personal Railway server to OpenAI. Food queries may go to web search providers. Zest backs up confirmed entries and their photos separately. Estimates stop if your plan is unavailable.</p>`
 }
 function renderPlan(lookup=false){
  const bar=$('#planStatus')
@@ -569,9 +670,9 @@ function renderPlan(lookup=false){
    privateHost?(ready&&plan.renewable?'Your private server renews access automatically.':'Estimates use only your ChatGPT plan.'):''
  box.innerHTML=`<div class="note planNote ${privateHost?'privateNote':''}"><div><strong>${label}${until}</strong>${detail?'<small>'+detail+'</small>':''}${testCode(setupCode)}</div>${privateHost?'<img src="./zest.svg" alt="">':''}</div>
  ${disconnectMessage?'<p class="small">'+esc(disconnectMessage)+'</p>':''}
- ${mac?'<p>Estimate sends the current meal through your private Railway service to your Mac, then to OpenAI. Your diary and goals stay on this device. Estimates stop if your plan is unavailable.</p>':''}
+ ${mac?'<p>Estimate sends the current meal through your private Railway service to your Mac, then to OpenAI. Estimates stop if your plan is unavailable.</p>':''}
  ${railway?railwayInfo(ready):''}
- ${ready&&!mac&&!railway?'<p>Tap Estimate to send the current description and photo to OpenAI. Your diary and goals stay on this device. If your plan is unavailable, estimates stop.</p>':''}
+ ${ready&&!mac&&!railway?'<p>Tap Estimate to send the current description and photo to OpenAI. If your plan is unavailable, estimates stop.</p>':''}
  ${ready?'<button data-do="close" class="primary wide">Back to Zest</button>':
  `${plan?setupSteps(privateHost):'<p>Zest needs a connection to your server for estimates. You can still log meals manually while offline.</p>'}
  <button data-do="refreshPlan" class="${privateHost?'primary':'secondary'} wide">${I('rotate-ccw',17)}Check connection</button>`}
@@ -624,7 +725,8 @@ async function restore(file){
   if(file.size>6000000)throw Error()
   const next=JSON.parse(await file.text())
   if(!validate(next))throw Error()
-  sheet('Restore diary?',`<p>This replaces your current log and goals with the ${next.entries.length} entries and goals in the backup.</p>
+  sheet('Restore diary?',`<p>This replaces your current log and goals with the ${next.entries.length} entries and goals in the file. Changes will sync to your private backup.</p>
+  <p class="small">The file can reconnect photos still on your server. Photos no longer linked to entries will be removed when you sync. Deleted photos can’t be restored from this file.</p>
   <div class="split"><button class="secondary" data-do="settings">Cancel</button><button class="primary" id="replaceDiary">Restore diary</button></div>`)
   $('#replaceDiary').onclick=()=>{if(update(next,true)){show();announce('Backup restored')}}
  }catch{sheet('Couldn’t restore',`<p>Choose a valid Zest JSON backup. Your log is unchanged.</p>`,'settings')}
@@ -672,12 +774,21 @@ document.addEventListener('click',async ev=>{
   case 'drop':review.splice(idx,1);reviewSheet();break
   case 'edit':{
     const row=record.entries.find(x=>x.id===button.dataset.id)
+    if(!row)return
+    editSnapshot=JSON.stringify(row)
     editing=row.id;review=[{food:row.food,grams:row.grams}];reviewMeal=row.meal;reviewDate=row.date;reviewEvidence=null;reviewWarning='';reviewSheet();break
   }
   case 'save':saveReview();break
+  case 'deletePhoto':removePhoto();break
   case 'delete':sheet('Delete food?',`<p>Remove ${esc(review[0].food.name)} from your diary?</p><div class="split"><button class="secondary" data-do="review">Cancel</button><button class="danger" data-do="confirmDelete">Delete</button></div>`);break
-  case 'confirmDelete':if(update({...record,entries:record.entries.filter(e=>e.id!==editing)})){show('diary',day,false);announce('Food deleted')}break
-  case 'resetGoals':for(const k of Object.keys(defaults))$('#g-'+k).value=defaults[k];break
+  case 'confirmDelete':if(editIsCurrent()&&update({...record,entries:record.entries.filter(e=>e.id!==editing)})){show('diary',day,false);announce('Food deleted')}break
+  case 'resetGoals':$('#goals').dataset.dirty='1';for(const k of Object.keys(defaults))$('#g-'+k).value=defaults[k];break
+  case 'retrySync':
+    button.disabled=true
+    try{await sync.run()}finally{button.disabled=false;showBackupStatus()}
+    break
+  case 'serverCopy':confirmSync('server');break
+  case 'deviceCopy':confirmSync('device');break
   case 'backup':exportData();break
   case 'ai':aiSettings();break
   case 'refreshPlan':
@@ -685,7 +796,7 @@ document.addEventListener('click',async ev=>{
     await refreshPlan()
     break
   case 'disconnect':disconnect(button);break
-  case 'install':sheet('Add to Home Screen',`<p>Open this diary in Safari and sign in if asked. Tap Share, then Add to Home Screen. Turn on Open as Web App if shown and tap Add.</p><p>Open Zest from the new icon before logging. Your installed diary may use separate storage from Safari.</p><p class="small">If you already started, export a backup here first. Restore it in the installed app’s settings.</p>`,'settings');break
+  case 'install':sheet('Add to Home Screen',`<p>In Safari, check that Private backup has finished syncing. Tap Share, then Add to Home Screen. Turn on Open as Web App if shown and tap Add.</p><p>Open Zest from the new icon, unlock with your private code and wait for the backup to load before logging.</p><p class="small">Safari and the installed app may use separate storage. Check your entries in the app before clearing either copy.</p>`,'settings');break
   case 'about':sheet('Nutrition sources',`<p>Amounts are estimates for typical foods. Check your labels, recipes and serving sizes. Soluble fiber is part of total fiber and often isn’t reported.</p><p class="small">Base values use USDA FoodData Central. Additional sources help estimate soluble fiber. Tap a food and edit its portion for the source.</p>
  <div class="options">${Object.values(sources).map(s=>`<a href="${s.url}" target="_blank" rel="noopener noreferrer">${esc(s.label)}</a>`).join('')}</div>
  <p class="small">AI may miss foods, serving sizes or ingredients. This diary can’t measure blood cholesterol or muscle gain.</p>`,'settings');break
@@ -716,10 +827,21 @@ window.addEventListener('storage',e=>{
  if(e.key!==storage||e.newValue==null)return
  try{
    const next=JSON.parse(e.newValue)
-   if(validate(next)){record=next;if(!modal.open&&page!=='goals')show(page,day,false)}
+   if(validate(next)){record=next;corrupt=false;refreshDiary()}
  }catch{}
 })
+const sync=createSync({
+ read:()=>corrupt?null:record,
+ hasRecord:()=>localStorage.getItem(storage)!==null,
+ apply:next=>{
+   if(!update(next,true,true))return false
+   refreshDiary()
+   return true
+ },
+ onStatus:()=>queueMicrotask(showBackupStatus)
+})
 show()
+sync.start()
 refreshPlan()
 if(corrupt)announce('Diary storage unavailable. Check Settings.')
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})

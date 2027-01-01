@@ -26,8 +26,9 @@ export function validate(record){
  const valid=(v,max)=> Number.isFinite(v)&&v>0&&v<=max
  if(!record||record.version!==1||!Array.isArray(record.entries)||!record.goals||!Object.keys(defaults).every(k=> valid(record.goals[k],100000)))return false
  const seen=new Set()
- return record.entries.every(({id,date,food:f,meal,grams})=>{
+ return record.entries.every(({id,date,food:f,meal,grams,photoId})=>{
    if(typeof id!=='string'||!/^[\w-]{1,70}$/.test(id)||seen.has(id)) return false
+   if(photoId!==undefined&&(typeof photoId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(photoId)))return false
    seen.add(id)
    return valid(grams,10000)&&mealNames.includes(meal)&&date===localDay(dateOf(date))&&f&&typeof f.name==='string'&&f.name.trim()&&f.name.length<=160&&valid(f.grams,10000)&&
    Object.keys(metrics).every(k=>(k==='soluble'&&f[k]===null)||(Number.isFinite(f[k])&&f[k]>=0&&f[k]<=100000))

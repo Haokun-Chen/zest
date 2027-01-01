@@ -13,3 +13,7 @@
 !plan-check/oauth.mjs
 !plan-check/vault.mjs
 !plan-check/transfer.mjs
+!deploy/railway/package.json
+!deploy/railway/package-lock.json
+!deploy/railway/diary.mjs
+!deploy/railway/photos.mjs

@@ -14,10 +14,23 @@ Track protein, saturated fat, soluble fiber and energy on iPhone. Log manually o
 
 The server renews access on demand. Settings shows the last successful renewal once one occurs. After about 30 days without a refresh you may need to link again. Estimates stop if access fails. Manual logging still works. There is no paid API fallback.
 
+## Meal estimates
+
+Each diary estimate uses GPT-6.3 Astra with max reasoning, web search and your ChatGPT plan. Search must complete before a meal can be returned. The review includes links from search results when available. Zest reports an error if a required capability is unavailable. The older single-meal connection test uses a separate request.
+
+Use the same text and photo you would give ChatGPT. Mention portion size and preparation. The model prioritizes nutrition labels and food composition tables, and can estimate soluble fiber from a closely matched food. For adzuki, the reference rows are 04002, 04004 and 04006 in the [MEXT table](https://www.mext.go.jp/en/policy/science_technology/policy/title01/detail01/sdetail01/1385122.htm). Unsupported soluble fiber remains unknown. Keep the app open while it works. The wait limit is 4 minutes 45 seconds. An interrupted request may still count toward plan usage.
+
+## Private backup
+
+Open **Settings → Private backup** on each device and wait for **Up to date**. Existing local entries sync when you open the updated app. Check this status before moving devices. Use **Sync now** to retry. You can log meals offline. The app merges independent changes by entry ID. If conflicting changes need a decision, export the local diary first and choose which copy to keep.
+
+Confirmed foods, portions, dates, meal types, nutrition and goals sync to an encrypted SQLite snapshot on the private volume. A confirmed meal photo is compressed on the phone, then encrypted on the server and stored once in the private object bucket. Tap a logged entry and open **Meal photo** to view or remove it. Removing the last reference schedules deletion. Photos taken before this feature were never retained by Zest.
+
 ## Privacy and recovery
 
-- The diary stays on your device. Safari and the installed app may store separate histories. Export before moving or clearing website data. Protect your phone and readable backups.
-- Submitted meals pass through Railway to OpenAI with `store: false`. Provider policies apply. Zest’s temporary diagnostics contain codes, stages, timing and model names.
+- The phone keeps an offline diary, a sync baseline and pending photo uploads. Safari and the installed app can have separate offline data. Export before clearing any website data. A JSON export has entries, goals and image IDs. Photo bytes live separately. Sync mirrors deletions, so keep independent exports.
+- The service decrypts diary data for authenticated devices. Anyone with your code or a signed-in browser can access it. Server administrators can access the encryption keys. Protect all three. Railway storage contains encrypted data and opaque IDs. Keep the volume, private bucket and keys together when moving the service.
+- Submitted meals pass through Railway to OpenAI with `store: false`. Web searches may send food-related terms to search providers. Provider policies apply. The app excludes original meal descriptions, unconfirmed images, search terms and links from the diary. Temporary diagnostics contain codes, stages, timing and model settings.
 - After consent, Zest Link transfers fresh access and refresh tokens over HTTPS. The server encrypts them on disk. Admins could access them. Anyone with your code could use your plan. Disable preview deployments and body logging. Keep Railway private.
 - To switch accounts or revoke access, select **Settings → ChatGPT plan → Disconnect ChatGPT**. If revocation is uncertain, the server is lost, or secrets leak, disconnect Zest in **ChatGPT → Settings → Security and login → Sign in with ChatGPT**. Rotate exposed secrets. Preserve the volume, key and host ID across redeploys. If the key is lost, revoke access and start fresh.
 
@@ -26,7 +39,8 @@ The server renews access on demand. Settings shows the last successful renewal o
 1. Use the Dockerfile and `railway.json` with one service, one replica and one private persistent volume mounted at `/data`. The service needs write access. Route a generated Railway domain to port `3000` and use `/healthz` for health checks.
 2. With Node 24, run `node deploy/railway/generate.mjs /absolute/private/path/outside/repo` in a private terminal. It writes the owner code to a new file. Set the three printed values as private Railway variables. Set `PORT` to `3000` and `ZEST_DOMAIN` to the exact hostname without a scheme or path.
 3. Set `ZEST_DIRECT_HOST_ID` once to a unique lowercase UUIDv4 prefixed with `urn:uuid:`. Keep any existing server host ID. It must differ from the Mac’s. Set `ZEST_VAULT_KEY` to 32 independently generated random bytes encoded as 64 lowercase hex characters. Keep the key outside the volume. Never commit credentials, private configuration or personalized builds.
-4. Monitor [Railway usage and free limits](https://docs.railway.com/pricing/free-plan). The trial ends after 30 days or when its allowance runs out. You may need to select Free and redeploy. Services can sleep when idle and stop when free credits run out.
+4. For private sync create one Railway storage bucket in your environment. Set a separate random 32-byte key in lowercase hexadecimal as `ZEST_DIARY_KEY`. Add service variables named `ZEST_PHOTO_BUCKET`, `ZEST_PHOTO_ENDPOINT`, `ZEST_PHOTO_REGION`, `ZEST_PHOTO_ACCESS_KEY_ID` and `ZEST_PHOTO_SECRET_ACCESS_KEY` by referencing the bucket's corresponding variables without the `ZEST_PHOTO_` prefix. Never expose the credentials in the web client. The bucket driver uses the Railway virtual-host endpoint in region `auto`. The server checks read access to the bucket at startup.
+5. Monitor [Railway usage and free limits](https://docs.railway.com/pricing/free-plan). The trial ends after 30 days or when its allowance runs out. You may need to select Free and redeploy. Services can sleep when idle and stop when free credits run out.
 
 **Legacy modes** are available only without vault mode. Zest Connect keeps credentials on the Mac and requires it to stay awake for estimates. The separate Zest Railway Test app and `/direct` page run a single temporary breakfast check. Finish and revoke on the Mac. Neither mode supplies a session to Zest Link.
 
@@ -35,6 +49,7 @@ The server renews access on demand. Settings shows the last successful renewal o
 Run local tests with Node 24 and simulated credentials.
 
 ```sh
+npm ci --prefix deploy/railway --ignore-scripts --omit=dev
 node --test deploy/railway/*.test.mjs plan-check/*.test.mjs plan-check/mac/*.test.mjs
 ```
 

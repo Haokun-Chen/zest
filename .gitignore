@@ -8,3 +8,7 @@
 .zest-plan/
 .DS_Store
 node_modules/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

@@ -1,0 +1,11 @@
+{
+  "name": "zest-railway",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
+  }
+}

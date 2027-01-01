@@ -265,6 +265,24 @@ dialog::backdrop{background:#11221c66;backdrop-filter:blur(4px)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .estimateSummary{display:flex;align-items:center;gap:12px}
 .checkNote img{width:76px;height:73px;object-fit:cover;border-radius:12px}
+.checkNote .photoNotice{margin-top:9px;color:#475f4d;font-size:.83rem}
+#savedPhoto{margin-top:13px;border-radius:15px;background:#f4f6ee;padding:0 14px}
+#savedPhoto summary{display:flex;align-items:center;gap:8px;min-height:46px;font-size:.94rem;color:var(--green);font-weight:600;cursor:pointer}
+#savedPhoto summary::-webkit-details-marker{display:none}
+#savedPhoto summary svg:last-child{margin-left:auto}
+#savedPhoto[open] summary svg:last-child{transform:rotate(180deg)}
+.shotView{font-size:.9rem;color:var(--muted)}
+.shotView img{display:block;max-width:100%;max-height:38vh;margin:auto;border-radius:12px;object-fit:contain}
+#savedPhoto button{padding:0;font-size:.88rem;color:#934522}
+.settings.conflict{position:relative}
+.settings.conflict:after{content:"";position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:#bb5c26;border:2px solid #fff}
+#backupStatus{border-radius:18px;background:#f3f6e9;padding:6px 15px 14px;margin-bottom:9px;color:var(--green)}
+#backupStatus .textButton{font-size:.88rem;padding:0;gap:5px}
+#backupStatus .split{min-height:43px}
+.backupState{display:block;font-size:.92rem;font-weight:550}
+.backupDetail{font-size:.85rem;color:#4d6454;margin-top:2px}
+.backupChoices{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+.backupChoices button{flex:1 1 130px;padding:6px 8px;background:#fff;font-size:.85rem;border:1px solid #dae5d8}
 .estimateSummary small:not(.testCode){font-size:.83rem;color:var(--green);font-weight:600;margin:1px 0 5px}
 .estimateLinks{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;border-top:1px solid #d7e1ce;padding-top:6px;margin:9px 0 -5px;font-size:.84rem}
 .estimateLinks a{display:inline-flex;align-items:center;gap:3px;min-height:34px;max-width:100%;font-weight:600}
