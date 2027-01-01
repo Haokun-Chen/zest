@@ -65,7 +65,7 @@ function asImage(data){
 
 export function createSync({read,apply,onStatus,hasRecord=()=>true,store=offlineStore(),fetcher=fetch}){
   let status={state:'Checking backup',detail:'Your diary stays available on this device.'}
-  let work,rerun=false,scheduled,conflict,started=false
+  let work,rerun=false,scheduled,conflict,started=false,resetBase=false
   const pending=new Map()
   function report(state,detail,clash=false){
     status={state,detail,conflict:clash}
@@ -105,6 +105,13 @@ export function createSync({read,apply,onStatus,hasRecord=()=>true,store=offline
     const local=read()
     if(!local||!validate(local))fail('LOCAL')
     report('Syncing…','Your log is saved on this device.')
+    // Discard the old merge base even offline. Otherwise the first meal
+    // logged after losing localStorage could replace the whole server diary.
+    if(!hasRecord())resetBase=true
+    if(resetBase){
+      await store('sync','delete','base')
+      resetBase=false
+    }
     const [base,remote]=await Promise.all([store('sync','get','base'),request('diary')])
     if(!Number.isSafeInteger(remote?.revision)||remote.revision<0||
        (remote.revision===0?remote.record!==null:!validate(remote.record)))fail('SERVER')
@@ -132,6 +139,13 @@ export function createSync({read,apply,onStatus,hasRecord=()=>true,store=offline
       const saved=await request('diary',{revision,record:next})
       if(saved?.revision!==revision+1)fail('SERVER')
       revision=saved.revision
+      if(read()!==local){
+        // This device's submitted edits were accepted, but it hasn't seen
+        // any remote additions yet. Merge intervening edits from that point.
+        await store('sync','put',{revision,record:local},'base')
+        rerun=true
+        return
+      }
     }
     if(read()!==local){rerun=true;return}
     if(!same(local,next)&&!apply(next))fail('LOCAL')

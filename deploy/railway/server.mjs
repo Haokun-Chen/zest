@@ -336,6 +336,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   function diagnose(area,e){
     const safe=['ERR_UNKNOWN_BUILTIN_MODULE','ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT',
       'ERR_REQUIRE_ESM','ENOENT','EACCES','EPERM','ERR_SQLITE_ERROR']
-    console.error('Unavailable at '+area+(safe.includes(e?.code)?' ('+e.code+')':''))
+    const status=area==='bucket connectivity'&&Number.isInteger(e?.httpStatus)?' (HTTP '+e.httpStatus+')':''
+    console.error('Unavailable at '+area+(safe.includes(e?.code)?' ('+e.code+')':status))
   }
 }

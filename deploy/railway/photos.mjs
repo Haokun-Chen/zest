@@ -52,7 +52,9 @@ export function openPhotos(options) {
       requireStorage(response.status === 200 || (method === 'DELETE' && response.status === 204))
       if (!probe && method === 'GET') return await readObject(response)
     } catch (e) {
-      throw Error(e === missing ? 'MISSING' : 'STORAGE')
+      const failure = Error(e === missing ? 'MISSING' : 'STORAGE')
+      if (probe && Number.isInteger(response?.status)) failure.httpStatus = response.status
+      throw failure
     } finally {
       // Discard unused success/error bodies, including the zero-key readiness probe.
       if (response?.body && !response.bodyUsed) void response.body.cancel().catch(() => {})

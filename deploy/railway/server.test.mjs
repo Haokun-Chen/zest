@@ -327,6 +327,7 @@ async function diaryFixture(t){
       fetcher:async(path,opts)=>{
         if(!local.online||(!local.photosOnline&&local.photosOnline!==undefined&&path.startsWith('/api/photos/')))throw Error('offline')
         const res=await f.request(path,{method:opts.method,body:opts.body,headers:{origin,cookie:f.cookie,...opts.headers}})
+        if(opts.method==='POST'&&path==='/api/diary')local.onPost?.()
         return new Response(res.bytes,{status:res.status,headers:res.headers})
       }
     })
@@ -384,6 +385,43 @@ test('old local meals, photo queue, encrypted store, second-device recovery and 
   assert.ok(await second.sync.run())
   assert.equal((await get('/api/photos/'+id)).status,404)
   assert.deepEqual(second.record.entries,[original])
+})
+test('an offline entry after localStorage loss preserves synced history and photos across reload',async t=>{
+  const {device}=await diaryFixture(t)
+  const a=device(),id=randomUUID(),image='data:image/jpeg;base64,/9j/AN//2Q=='
+  const original={...exampleFood(),photoId:id},added=exampleFood()
+  a.record.entries.push(original)
+  a.record.goals.protein=105
+  await a.sync.queuePhoto(id,image)
+  assert.ok(await a.sync.run())
+  a.online=false
+  a.record=blank()
+  a.hasRecord=false
+  assert.equal(await a.sync.run(),false)
+  a.record.entries.push(added)
+  a.hasRecord=true
+  const b=device()
+  b.tables=a.tables
+  b.record=a.record
+  assert.ok(await b.sync.run())
+  assert.deepEqual(b.record.entries,[original,added])
+  assert.equal(b.record.goals.protein,105)
+  assert.equal(await b.sync.photo(id),image)
+})
+test('deleting a just-saved meal during upload preserves unseen remote meals without sending the photo',async t=>{
+  const {device,files,get}=await diaryFixture(t)
+  const a=device(),b=device(),id=randomUUID(),remote=exampleFood()
+  assert.ok(await a.sync.run())
+  b.record.entries.push(remote)
+  assert.ok(await b.sync.run())
+  a.record.entries.push({...exampleFood(),photoId:id})
+  await a.sync.queuePhoto(id,'data:image/jpeg;base64,/9j/AN//2Q==')
+  a.onPost=()=>{a.onPost=null;a.record=blank()}
+  assert.ok(await a.sync.run())
+  assert.deepEqual(a.record.entries,[remote])
+  assert.deepEqual(JSON.parse((await get('/api/diary')).body).record.entries,[remote])
+  assert.equal(files.size,0)
+  assert.equal(a.tables.photos.size,0)
 })
 test('disjoint offline edits merge, simultaneous changes to the same goal wait for a choice',async t=>{
   const {device}=await diaryFixture(t)

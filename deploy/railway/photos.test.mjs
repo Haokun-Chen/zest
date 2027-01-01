@@ -63,7 +63,7 @@ test('only an object GET returning 404 is MISSING, with no retries or upstream d
       return new Response('private error detail', {status})
     }})
     await assert.rejects(photos.get(id), status === 404 ? {message: 'MISSING'} : storageError)
-    await assert.rejects(photos.probe(), storageError)
+    await assert.rejects(photos.probe(), {...storageError, httpStatus: status})
     await assert.rejects(photos.put(id, sealed), storageError)
     await assert.rejects(photos.remove(id), storageError)
   }

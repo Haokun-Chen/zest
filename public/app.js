@@ -149,9 +149,9 @@ function refreshDiary(){
  }else if(page==='trends')renderTrends(root,{...record,day,openDiary:d=>show('diary',d)})
  else if(page==='goals'&&!$('#goals')?.dataset.dirty&&!$('#goals')?.contains(document.activeElement))goals()
 }
-function nutrientTable(items,goal=false){
+function nutrientTable(items){
  const t=totals(items)
- return `<div class="table">${Object.keys(metrics).map(k=>`<div><span>${metrics[k]}</span><span><b>${display(t,k)} ${unit(k)}</b>${goal&&record.goals[k]?`<small>${k==='sat'?'Limit':'Goal'} ${fmt(record.goals[k])} ${unit(k)}</small>`:''}</span></div>`).join('')}</div>${incomplete(t)}`
+ return `<div class="table">${Object.keys(metrics).map(k=>`<div><span>${metrics[k]}</span><span><b>${display(t,k)} ${unit(k)}</b></span></div>`).join('')}</div>${incomplete(t)}`
 }
 function contributors(){
  const key=$('#byKey').value
@@ -160,11 +160,21 @@ function contributors(){
  $('#breakdown').innerHTML=rows.map(({x,amount})=>'<div><span>'+esc(x.food.name)+'<small>'+x.meal+' · '+fmt(x.grams)+' g</small></span><b>'+(amount===null?'Unknown':fmt(amount,key)+' '+unit(key))+'</b></div>').join('')
 }
 function showAll(){
- sheet('Daily nutrition',`<p class="small">${labelFor(day)}</p>${nutrientTable(todayEntries(),true)}
-
- <p class="small">Soluble fiber is part of total fiber. Saturated fat is part of total fat. All values are estimates.</p>
- ${todayEntries().length?`<label>Breakdown by food<select id="byKey">${['sat','soluble','protein','fiber','kcal','carbs','fat'].map(k=>`<option value="${k}">${metrics[k]}</option>`).join('')}</select></label><div class="table" id="breakdown"></div>`:''}
- <button data-do="goals" class="secondary wide">Edit goals</button>`)
+ const rows=todayEntries(),t=totals(rows)
+ const daily=Object.keys(metrics).map(k=>{
+   const goal=record.goals[k],limit=k==='sat',amount=display(t,k)
+   const value=amount==='—'?'<span aria-label="Unknown">—</span>':amount+' '+unit(k)
+   const target=goal?(limit?'≤ ':'')+fmt(goal)+' '+unit(k):'—'
+   return `<tr><th scope="row">${metrics[k]}</th><td class="${limit&&t[k]>goal?'over':''}">${value}</td>
+   <td ${limit?'aria-label="Limit '+fmt(goal)+' grams"':''}>${target}</td></tr>`
+ }).join('')
+ sheet('Daily nutrition',`<div class="dailyActions"><time datetime="${day}">${labelFor(day)}</time>
+ <button data-do="goals" class="textButton">${I('pencil',15)}Edit goals</button></div>
+ <table class="dailyTable" aria-label="Daily nutrition for ${labelFor(day)}">
+ <thead><tr><th scope="col">Nutrient</th><th scope="col">Intake</th><th scope="col">Target</th></tr></thead>
+ <tbody>${daily}</tbody></table>
+ ${rows.length?`<details class="dailyDetail"><summary>Breakdown by food ${I('chevron-down',16)}</summary>
+ <select aria-label="Nutrient to break down" id="byKey">${['sat','soluble','protein','fiber','kcal','carbs','fat'].map(k=>`<option value="${k}">${metrics[k]}</option>`).join('')}</select><div class="table" id="breakdown"></div></details>`:''}`)
  if($('#byKey')){$('#byKey').onchange=contributors;contributors()}
 }
 function mealFromText(){
@@ -509,9 +519,6 @@ function confirmSync(choice){
  }
 }
 function settings(){
- const estimateInfo=plan?.railwayHost?'Your personal Railway server sends each meal you submit to OpenAI. Food queries may go to web search providers.':
-   plan?.macHost?'Estimates go through your private Railway service to your Mac, then to OpenAI.':
-   'Estimate sends your meal description and photo to OpenAI using your connected ChatGPT plan.'
  sheet('Settings',`<section id="backupStatus" aria-label="Private backup">
  <div class="split"><strong>Private backup</strong><button class="textButton" data-do="retrySync">${I('rotate-ccw',16)}Sync now</button></div>
  <div role="status"><span class="backupState"></span><small class="backupDetail"></small></div>
@@ -523,9 +530,7 @@ function settings(){
  <button data-do="restore">${I('upload')}Restore a backup</button>
  <button data-do="install">${I('share')}Add to iPhone Home Screen</button>
  <button data-do="about">${I('info')}Nutrition sources</button>
- </div>
- <div class="note">Zest backs up your logged foods, goals and saved meal photos to your private server. Exports include entries and goals, without the photos.</div>
- <p class="small">${estimateInfo} Only foods you confirm go into your diary.</p>`)
+ </div>`)
  showBackupStatus()
 }
 function sendJSON(path,data,signal){
